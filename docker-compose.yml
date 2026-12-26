@@ -16,7 +16,7 @@ x-env: &env
 
 services:
   budget-planner:
-    image: docker.io/jakeflanagan/fiftytwentythirty:v2
+    image: ghcr.io/jakeflanagan/family-accountant:main
     container_name: family-accounts
     ports:
       - "5000:5000"
@@ -27,7 +27,7 @@ services:
 
   # Pulls balances and transactions from connected banks every six hours.
   bank-sync:
-    image: docker.io/jakeflanagan/fiftytwentythirty:v2
+    image: ghcr.io/jakeflanagan/family-accountant:main
     container_name: family-accounts-sync
     command: ["python", "-m", "backend.sync", "--loop"]
     volumes:

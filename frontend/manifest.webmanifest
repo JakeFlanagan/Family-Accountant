@@ -1,6 +1,6 @@
 {
-  "name": "FiftyTwentyThirty",
-  "short_name": "FiftyTwentyThirty",
+  "name": "Family Accounts",
+  "short_name": "Family Accounts",
   "description": "Self-hosted 50/30/20 monthly budget planner.",
   "start_url": "/",
   "display": "standalone",

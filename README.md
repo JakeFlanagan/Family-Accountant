@@ -1,4 +1,7 @@
-# FiftyTwentyThirty
+# Family Accountant
+
+Started as v2 of [FiftyTwentyThirty](https://github.com/JakeFlanagan/FiftyTwentyThirty), a simpler
+budget planner with one profile per person.
 
 Self-hosted household accounts manager. One person (the household's "accountant") signs in and
 looks after everyone's money: each person's bank accounts, income, bills, spending and savings,
