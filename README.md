@@ -8,6 +8,11 @@ looks after everyone's money: each person's bank accounts, income, bills, spendi
 plus a household record for joint accounts and joint bills. Every person keeps their own
 budget cycle and 50/30/20-style split.
 
+<p>
+  <img src="docs/now.png" width="49%" alt="Now page">
+  <img src="docs/forecast.png" width="49%" alt="Forecast">
+</p>
+
 ## Features
 
 - **Overview** - a status card per person, an exceptions list (an account that will go below
@@ -133,16 +138,6 @@ Tests:
 ```bash
 pytest
 ```
-
-Building the Docker image from source instead of pulling it:
-
-```bash
-cp docker-compose.override.yml.example docker-compose.override.yml
-docker compose up -d --build
-```
-
-`docker-compose.override.yml` is gitignored and auto-merges into `docker-compose.yml`, adding
-`build: .` so `up` builds from your working tree instead of pulling the published image.
 
 ## Layout
 

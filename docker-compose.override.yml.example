@@ -1,3 +1,0 @@
-services:
-  budget-planner:
-    build: .
