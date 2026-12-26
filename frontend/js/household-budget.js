@@ -2,27 +2,36 @@
 // with each bill still showing who it's for and what it counts as.
 import * as api from "./api.js";
 import { escapeHtml } from "./state.js";
-import { money, pct, sectionHead } from "./format.js";
+import { money, pct, sectionHead, shortDate, accountLabel } from "./format.js";
 import { describeSchedule } from "./schedule.js";
 import { openIncomeModal, openLineItemModal, openTransferModal } from "./editors.js";
 
 const BUCKETS = ["needs", "wants", "savings"];
 let filter = "all"; // "all", "essential" or a profile id
 
-const weekly = (monthly) => (monthly * 12) / 52;
 
 export async function renderHouseholdBudget(container, { profiles, accounts, pid, tabs }) {
-  const [hb, transfers] = await Promise.all([api.getHousehold(), api.getTransfers()]);
-  const labels = Object.fromEntries(BUCKETS.map((b) => [b, hb.buckets[b].label]));
-  const accName = new Map(accounts.map((a) => [a.id, `${a.owner} ${a.name}`]));
+  const st = await api.householdState();
+  const hb = st.household;
+  const transfers = st.transfers;
+  const labels = hb.labels;
+  const accName = new Map(accounts.map((a) => [a.id, accountLabel(a.owner, a.name)]));
   const accCell = (id) => (id ? escapeHtml(accName.get(id) || "") : '<span class="amber">none</span>');
   const people = hb.people.filter((p) => p.kind === "person");
+  // The same next amount the Schedule page and the timeline show.
+  const topUp = (pid) => {
+    const t = transfers.find((x) => x.amount_mode === "wants_weekly" && x.to_profile_id === pid && x.next_date);
+    return t && t.next_amount != null ? `${money(t.next_amount)} <span class="muted tiny">${shortDate(t.next_date)}</span>` : "";
+  };
 
   const shown = hb.lines
     .filter((l) => (filter === "all" ? true : filter === "essential" ? l.essential : l.profile_id === filter))
     .sort((a, b) => BUCKETS.indexOf(a.bucket) - BUCKETS.indexOf(b.bucket) || b.monthly - a.monthly);
   const sum = (rows) => rows.reduce((s, l) => s + l.monthly, 0);
-  const autoTransfers = transfers.filter((t) => t.amount_mode !== "fixed");
+  // Repeating moves first, then one-offs still to come; finished one-offs are hidden.
+  const moves = transfers
+    .filter((t) => t.next_date)
+    .sort((a, b) => (a.schedule.type === "once") - (b.schedule.type === "once") || a.next_date.localeCompare(b.next_date));
 
   container.innerHTML = `
     ${tabs}
@@ -49,14 +58,15 @@ export async function renderHouseholdBudget(container, { profiles, accounts, pid
 
     <section class="section">
       ${sectionHead(2, `${escapeHtml(labels.wants)}, shared out`)}
-      <p class="section-note">The ${escapeHtml(labels.wants.toLowerCase())} pot (£${money(hb.buckets.wants.target)} a month) is split by share first. Each person's own ${escapeHtml(labels.wants.toLowerCase())} items are paid from Household Bills out of their share; the rest goes on their card.</p>
+      <p class="section-note">The ${escapeHtml(labels.wants.toLowerCase())} pot is £${money(hb.buckets.wants.target)} a month. Shared ${escapeHtml(labels.wants.toLowerCase())} (anything for the household, like Prime or Spotify) come off the top. What's left is split by share. Each person's own items come out of their share and the rest goes on their card.</p>
       <div class="scroll-x"><table class="lt">
-        <thead><tr><th>Person</th><th class="num">Share</th><th class="num">Their share £</th><th class="num">Own items £</th><th class="num">Card a month £</th><th class="num">About a week £</th></tr></thead>
+        <thead><tr><th>Person</th><th class="num">Share</th><th class="num">Their share £</th><th class="num">Own items £</th><th class="num">Card a month £</th><th class="num">Next top-up £</th></tr></thead>
         <tbody>
+          <tr><td>Shared, off the top</td><td class="num"></td><td class="num">${money(hb.wants_pool)} <span class="muted tiny">left to share</span></td><td class="num">${money(hb.shared_wants)}</td><td class="num"></td><td class="num"></td></tr>
           ${people.map((p) => `<tr>
             <td>${escapeHtml(p.name)}</td><td class="num">${pct(p.wants_share, 0)}</td><td class="num">${money(p.wants_allowance)}</td>
             <td class="num">${money(p.wants)}</td><td class="num ${p.over ? "red" : ""}">${p.over ? `over by ${money(p.over)}` : money(p.card)}</td>
-            <td class="num">${p.wants_share ? money(weekly(p.card)) : ""}</td></tr>`).join("")}
+            <td class="num">${p.wants_share ? topUp(p.id) : ""}</td></tr>`).join("")}
         </tbody>
       </table></div>
     </section>
@@ -86,7 +96,7 @@ export async function renderHouseholdBudget(container, { profiles, accounts, pid
         <tbody>
           ${shown.map((l) => `<tr class="clickable" data-line="${l.id}">
             <td>${escapeHtml(l.person)}</td><td>${escapeHtml(l.name)}</td><td>${escapeHtml(labels[l.bucket])}</td>
-            <td class="muted">${describeSchedule(l.schedule)}</td><td>${accCell(l.account_id)}</td>
+            <td class="muted">${l.paid_by.length ? `via ${l.paid_by.map((t) => escapeHtml(t.name)).join(" + ")}` : describeSchedule(l.schedule)}</td><td>${accCell(l.account_id)}</td>
             <td>${l.essential ? '<span class="pill ok">Essential</span>' : ""}</td>
             <td class="num">${money(l.amount)}</td><td class="num">${money(l.monthly)}</td></tr>`).join("") || '<tr><td colspan="8" class="muted">Nothing here.</td></tr>'}
           <tr class="tot"><td colspan="7">Total${filter === "all" ? "" : " shown"}</td><td class="num">${money(sum(shown))}</td></tr>
@@ -96,14 +106,16 @@ export async function renderHouseholdBudget(container, { profiles, accounts, pid
     </section>
 
     <section class="section">
-      ${sectionHead(5, "Top-ups", '<div class="section-tools"><button type="button" class="btn" id="hh-add-transfer">Add top-up</button></div>')}
-      <p class="section-note">Transfers that work out their own amount: a share of ${escapeHtml(labels.wants)}, or the bill lines a card pays for.</p>
+      ${sectionHead(5, "Money moves", '<div class="section-tools"><button type="button" class="btn" id="hh-add-transfer">Add a move</button></div>')}
+      <p class="section-note">Every move between accounts: top-ups that work out their own amount (a share of ${escapeHtml(labels.wants)}, or the bill lines a card pays for) and fixed amounts. Finished one-off moves are hidden.</p>
       <div class="scroll-x"><table class="lt">
-        <thead><tr><th>From</th><th>To</th><th>Repeats</th><th>Pays for</th></tr></thead>
+        <thead><tr><th>From</th><th>To</th><th>Repeats</th><th>Next</th><th>Pays for</th><th class="num">Amount £</th></tr></thead>
         <tbody>
-          ${autoTransfers.map((t) => `<tr class="clickable" data-transfer="${t.id}">
+          ${moves.map((t) => `<tr class="clickable" data-transfer="${t.id}">
             <td>${escapeHtml(t.from_name)}</td><td>${escapeHtml(t.to_name)}</td><td class="muted">${describeSchedule(t.schedule)}</td>
-            <td>${t.amount_mode === "wants_weekly" ? `Share of ${escapeHtml(labels.wants)}` : t.line_item_ids.map((id) => escapeHtml((hb.lines.find((l) => l.id === id) || {}).name || "?")).join(", ")}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">No top-ups yet.</td></tr>'}
+            <td class="mono">${t.next_date ? shortDate(t.next_date) : ""}</td>
+            <td>${t.amount_mode === "wants_weekly" ? `Share of ${escapeHtml(labels.wants)}` : t.line_item_ids.length ? t.line_item_ids.map((id) => escapeHtml((hb.lines.find((l) => l.id === id) || {}).name || "?")).join(", ") : escapeHtml(t.custom_name || "")}</td>
+            <td class="num">${t.amount_mode === "fixed" ? money(t.amount) : '<span class="muted">worked out</span>'}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">No moves yet.</td></tr>'}
         </tbody>
       </table></div>
     </section>`;

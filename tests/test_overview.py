@@ -122,3 +122,15 @@ def test_overview_route(client):
     assert [p["name"] for p in body["people"]][-1] == "Household"
     assert len(body["days"]) == 10
     assert client.get("/api/overview?days=x").status_code == 400
+
+
+def test_card_expiry_exceptions():
+    from datetime import date
+    from backend.overview import card_exceptions
+    names = {1: "Sam"}
+    acc = {"id": 1, "profile_id": 1, "owner": "Sam", "name": "Spending card", "card_last4": "4321", "card_expiry": "2027-01"}
+    assert card_exceptions([acc], names, date(2026, 12, 31)) == []
+    soon = card_exceptions([acc], names, date(2027, 1, 5))[0]
+    assert soon["type"] == "Card expiring" and "ending 4321" in soon["detail"] and "Jan 2027" in soon["detail"]
+    assert card_exceptions([acc], names, date(2027, 2, 1))[0]["type"] == "Card expired"
+    assert card_exceptions([{**acc, "card_expiry": ""}], names, date(2027, 1, 5)) == []

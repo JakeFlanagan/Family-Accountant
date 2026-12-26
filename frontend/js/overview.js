@@ -1,14 +1,10 @@
 import * as api from "./api.js";
 import { escapeHtml, notifyChange } from "./state.js";
-import { money, pct, shortDate, sectionHead, ROLE_LABELS } from "./format.js";
+import { money, shortDate, sectionHead } from "./format.js";
 import { renderTimeline } from "./timeline.js";
-import { openBalanceModal, openAccountModal, openEventEditor, openTransferModal } from "./editors.js";
+import { openBalanceModal, openAccountModal, openTransferModal, openPaymentModal } from "./editors.js";
+import { openMatchModal } from "./match.js";
 
-const STATUS = {
-  action: { label: "Action", cls: "status-action", color: "red" },
-  check: { label: "Check", cls: "status-check", color: "amber" },
-  ok: { label: "On track", cls: "status-ok", color: "blue" },
-};
 const LEVEL = { action: "red", check: "amber", info: "muted" };
 
 export function flattenAccounts(overview) {
@@ -16,47 +12,85 @@ export function flattenAccounts(overview) {
 }
 
 export async function renderOverview(container) {
-  const ov = await api.getOverview(14);
+  const st = await api.householdState(14, 12);
+  const ov = st.overview;
   const profiles = ov.people.map(({ id, name, kind }) => ({ id, name, kind }));
   const accounts = flattenAccounts(ov);
 
   container.innerHTML = `
     <section class="cards" id="ov-cards"></section>
-    <section class="section">${sectionHead(1, "Exceptions")}<div id="ov-exceptions"></div></section>
-    <section class="section">${sectionHead(2, "Timeline, next 14 days", '<a href="#schedule">Open full schedule</a>')}<div id="ov-timeline" class="section"></div></section>
-    <section class="section">${sectionHead(3, "Balances", '<a href="#accounts">Manage accounts</a>')}<div id="ov-balances"></div></section>
-    <section class="section">${sectionHead(4, "Cycle budget", '<a href="#budget">Edit budget</a>')}
-      <p class="section-note">Share of each person's income planned per bucket. Bar is the plan, tick is the target split.</p>
-      <div id="ov-budget"></div>
-    </section>`;
+    <section class="section">${sectionHead(1, "Needs attention")}<div id="ov-exceptions"></div></section>
+    <section class="section">${sectionHead(2, "Next 14 days, by account", '<a href="#schedule">Open full schedule</a>')}
+      <p class="section-note">Click a payment to mark it as already gone through when the bank is behind, or to edit it.</p>
+      <div id="ov-timeline" class="section"></div></section>
+    <section class="section">${sectionHead(3, "Accounts", '<a href="#accounts">Manage accounts</a>')}<div id="ov-balances"></div></section>`;
 
-  renderCards(container.querySelector("#ov-cards"), ov);
+  renderNowCards(container.querySelector("#ov-cards"), st, accounts);
   renderExceptions(container.querySelector("#ov-exceptions"), ov, profiles, accounts);
   renderTimeline(container.querySelector("#ov-timeline"), ov, {
-    onEventClick: (e) => openEventEditor(e, profiles, accounts),
+    onEventClick: (e) => openPaymentModal(e, profiles, accounts),
   });
-  renderBalances(container.querySelector("#ov-balances"), ov, profiles);
-  renderBudget(container.querySelector("#ov-budget"), ov);
+  renderBalances(container.querySelector("#ov-balances"), ov, profiles, st);
   return ov;
 }
 
-function renderCards(el, ov) {
-  el.innerHTML = ov.people
-    .map((p) => {
-      const s = STATUS[p.status];
-      const bits = [];
-      if (p.counts.action) bits.push(`${p.counts.action} to act on`);
-      if (p.counts.check) bits.push(`${p.counts.check} to check`);
-      if (!bits.length) bits.push(p.accounts.length ? "Nothing outstanding" : "No accounts yet");
-      bits.push(`cycle resets ${shortDate(p.next_reset)}`);
-      return `
-        <div class="card ${s.cls}">
-          <div class="card-top"><span>${escapeHtml(p.name)}</span><span class="${s.color} strong">${s.label}</span></div>
-          <div class="card-figure">£${money(p.balance)}</div>
-          <div class="card-note">${bits.join(" · ")}</div>
-        </div>`;
-    })
-    .join("");
+function asOfText(iso) {
+  if (!iso) return "";
+  // last_sync is stored in UTC as "YYYY-MM-DD HH:MM:SS".
+  const d = new Date(`${iso.replace(" ", "T")}Z`);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function renderNowCards(el, st, accounts) {
+  const now = st.now;
+  const hh = st.household;
+  const cards = [];
+  if (now.hub) {
+    const h = now.hub;
+    const typed = h.balance_source === "override";
+    cards.push(`
+      <div class="card clickable" data-hub="${h.id}" title="Type the balance your banking app shows">
+        <div class="card-top"><span>${escapeHtml(h.name)}</span><span class="${typed ? "amber" : "muted"}">${typed ? "your figure" : "from the bank"}</span></div>
+        <div class="card-figure">£${money(h.balance)}</div>
+        <div class="card-note">${typed ? `Bank still says £${money(h.bank_balance)}. ` : ""}Bank checked ${escapeHtml(asOfText(now.as_of)) || "never"}. Click to correct it.</div>
+      </div>`);
+  }
+  if (now.before_payday && now.payday) {
+    const b = now.before_payday;
+    cards.push(`
+      <div class="card ${b.lowest < 0 ? "status-action" : "status-ok"}">
+        <div class="card-top"><span>Left before ${shortDate(now.payday)}</span><span class="muted">payday</span></div>
+        <div class="card-figure ${b.balance < 0 ? "red" : ""}">£${money(b.balance)}</div>
+        <div class="card-note">£${money(b.out)} still to go out, £${money(b.in)} still to come in. Lowest £${money(b.lowest)} on ${shortDate(b.lowest_date)}.</div>
+      </div>`);
+  }
+  if (now.cards.length) {
+    cards.push(`
+      <div class="card">
+        <div class="card-top"><span>Onto cards, next 7 days</span><span class="muted">top-ups</span></div>
+        ${now.cards
+          .map((c) => `<div class="split-label"><span>${escapeHtml(c.name)} <span class="muted tiny">${shortDate(c.date)}</span></span><span class="mono">£${money(c.amount)}</span></div>`)
+          .join("")}
+      </div>`);
+  }
+  if (hh && hh.enabled) {
+    const people = hh.people.filter((p) => p.wants_share);
+    cards.push(`
+      <div class="card">
+        <div class="card-top"><span>Shares this month</span><a href="#budget" class="muted">budget</a></div>
+        ${hh.shared_wants ? `<div class="split-label"><span>Shared wants, off the top</span><span class="mono">£${money(hh.shared_wants)}</span></div>` : ""}
+        ${people
+          .map((p) => `<div class="split-label"><span>${escapeHtml(p.name)}'s card</span><span class="mono ${p.over ? "red" : ""}">${p.over ? `over £${money(p.over)}` : `£${money(p.card)}`}</span></div>`)
+          .join("")}
+      </div>`);
+  }
+  el.innerHTML = cards.join("");
+  const hub = el.querySelector("[data-hub]");
+  if (hub) {
+    const acc = accounts.find((a) => a.id === parseInt(hub.dataset.hub, 10));
+    hub.addEventListener("click", () => acc && openBalanceModal(acc));
+  }
 }
 
 function renderExceptions(el, ov, profiles, accounts) {
@@ -78,6 +112,8 @@ function renderExceptions(el, ov, profiles, accounts) {
               <td>${escapeHtml(x.person)}</td>
               <td>${escapeHtml(x.detail)}</td>
               <td class="muted">${escapeHtml(x.action)}${x.suggestion ? ` <button type="button" class="btn btn-small" data-plan="${i}">Plan it</button>` : ""}${
+                x.match ? ` <button type="button" class="btn btn-small" data-match="${i}">Match</button>` : ""
+              }${
                 x.dismiss_key ? ` <button type="button" class="btn btn-small" data-dismiss="${i}">Dismiss</button>` : ""
               }</td>
               <td class="num ${LEVEL[x.level]}">${x.figure != null ? money(x.figure) : escapeHtml(x.figure_text || "")}</td>
@@ -93,6 +129,9 @@ function renderExceptions(el, ov, profiles, accounts) {
       notifyChange();
     })
   );
+  el.querySelectorAll("[data-match]").forEach((b) =>
+    b.addEventListener("click", () => openMatchModal(ov.exceptions[parseInt(b.dataset.match, 10)].match, accounts))
+  );
   el.querySelectorAll("[data-plan]").forEach((b) =>
     b.addEventListener("click", () =>
       openTransferModal({ profiles, accounts, prefill: ov.exceptions[parseInt(b.dataset.plan, 10)].suggestion })
@@ -106,91 +145,68 @@ function nextText(a) {
   return "None in next 14 days";
 }
 
-function renderBalances(el, ov, profiles) {
-  const withAccounts = ov.people.filter((p) => p.accounts.length);
-  if (!withAccounts.length) {
+const GROUPS = [
+  { key: "hub", title: "Where everything runs through" },
+  { key: "cards", title: "Cards fed from it" },
+  { key: "savings", title: "Savings" },
+  { key: "other", title: "Other accounts" },
+];
+
+function groupOf(a, hubId) {
+  if (a.id === hubId) return "hub";
+  if (a.role === "spending" || a.role === "bills") return "cards";
+  if (a.role === "savings") return "savings";
+  return "other";
+}
+
+function renderBalances(el, ov, profiles, st) {
+  const accounts = flattenAccounts(ov);
+  if (!accounts.length) {
     el.innerHTML = '<div class="empty">No accounts yet. <button type="button" class="btn btn-small" id="ov-add-account">Add the first account</button></div>';
     el.querySelector("#ov-add-account").addEventListener("click", () =>
       openAccountModal({ profiles, profileId: profiles[0] && profiles[0].id })
     );
     return;
   }
+  const owner = new Map(ov.people.flatMap((p) => p.accounts.map((a) => [a.id, p.name])));
+  const hubId = st.now.hub ? st.now.hub.id : null;
+  const label = (a) => {
+    const o = owner.get(a.id) || "";
+    return a.name.toLowerCase().startsWith(o.toLowerCase()) ? a.name : `${o} ${a.name}`;
+  };
   el.innerHTML = `
     <div class="scroll-x">
       <table class="bk">
-        <thead><tr><th>Account</th><th>Role</th><th>Bank</th><th class="num">Balance £</th><th class="num" title="The lowest the balance gets in the window shown: the float it needs">Lowest ahead £</th><th class="next">Next movement</th></tr></thead>
+        <thead><tr><th>Account</th><th>Bank</th><th class="num">Balance £</th><th class="num" title="The lowest the balance gets in the next 14 days">Lowest ahead £</th><th class="next">Next movement</th><th></th></tr></thead>
         <tbody>
-          ${withAccounts
-            .map(
-              (p) => `
-            <tr class="grp"><td colspan="6">${escapeHtml(p.name)}</td></tr>
-            ${p.accounts
+          ${GROUPS.map((g) => {
+            const rows = accounts.filter((a) => groupOf(a, hubId) === g.key);
+            if (!rows.length) return "";
+            return `<tr class="grp"><td colspan="6">${g.title}</td></tr>
+            ${rows
               .map(
                 (a) => `
               <tr class="clickable" data-acc="${a.id}" title="Update balance">
-                <td class="indent">${escapeHtml(a.name)}</td>
-                <td>${ROLE_LABELS[a.role]}</td>
+                <td class="indent">${escapeHtml(label(a))}</td>
                 <td>${escapeHtml(a.bank)}</td>
-                <td class="num ${a.shortfall ? "red strong" : ""}">${a.private ? '<span class="muted">private</span>' : money(a.balance)}</td>
+                <td class="num ${a.shortfall ? "red strong" : ""}">${a.private ? '<span class="muted">private</span>' : money(a.balance)}${a.balance_source === "override" ? ' <span class="pill warn" title="Typed in: the bank feed is behind">typed</span>' : ""}</td>
                 <td class="num ${a.lowest && a.lowest.balance < 0 ? "red" : ""}" title="${a.lowest ? `${escapeHtml(a.lowest.name)} on ${a.lowest.date}` : ""}">${a.lowest && !a.private ? money(a.lowest.balance) : ""}</td>
-                <td class="next">${nextText(a)}</td>
+                <td class="next">${a.private ? '<span class="muted">not tracked</span>' : nextText(a)}</td>
+                <td>${a.private ? "" : `<a href="#transactions?account=${a.id}" data-stop>Transactions</a>`}</td>
               </tr>`
               )
-              .join("")}
-            <tr class="sub"><td class="indent" colspan="3">Subtotal</td><td class="num">${money(p.balance)}</td><td></td><td></td></tr>`
-            )
-            .join("")}
-          <tr class="tot"><td colspan="3">All accounts</td><td class="num">${money(ov.totals.balance)}</td><td></td><td></td></tr>
+              .join("")}`;
+          }).join("")}
+          <tr class="tot"><td colspan="2">All accounts</td><td class="num">${money(ov.totals.balance)}</td><td colspan="3"></td></tr>
         </tbody>
       </table>
     </div>`;
-  const byId = new Map(flattenAccounts(ov).map((a) => [a.id, a]));
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  el.querySelectorAll("[data-stop]").forEach((a) => a.addEventListener("click", (e) => e.stopPropagation()));
   el.querySelectorAll("[data-acc]").forEach((row) =>
-    row.addEventListener("click", () => openBalanceModal(byId.get(parseInt(row.dataset.acc, 10))))
-  );
-}
-
-function bucketColor(bucket, b) {
-  if (bucket === "savings") return b.pct + 1e-9 < b.target_pct ? "var(--amber)" : "var(--ink)";
-  return b.pct > b.target_pct + 1e-9 ? "var(--red)" : "var(--ink)";
-}
-
-export function splitCard(title, budget) {
-  const all = Object.values(budget.buckets).flatMap((b) => [b.pct, b.target_pct]);
-  const scale = Math.min(1, Math.max(0.7, ...all.map((x) => x + 0.05)));
-  const rows = ["needs", "wants", "savings"]
-    .map((k) => {
-      const b = budget.buckets[k];
-      const color = bucketColor(k, b);
-      return `
-        <div class="split-row">
-          <div class="split-label"><span>${escapeHtml(b.label)} <span class="mono muted">£${money(b.amount)}</span></span><span class="mono" style="color:${color}">${pct(b.pct)}% <span class="muted">/ ${pct(b.target_pct, 0)}</span></span></div>
-          <div class="bar" role="img" aria-label="${escapeHtml(b.label)} ${pct(b.pct)}% of income against a ${pct(b.target_pct, 0)}% target">
-            <div class="bar-fill" style="width:${Math.min(100, (b.pct / scale) * 100).toFixed(1)}%;background:${color}"></div>
-            <div class="bar-tick" style="left:${Math.min(100, (b.target_pct / scale) * 100).toFixed(1)}%"></div>
-          </div>
-        </div>`;
+    row.addEventListener("click", () => {
+      const a = byId.get(parseInt(row.dataset.acc, 10));
+      if (!a.private) openBalanceModal(a);
     })
-    .join("");
-  return `
-    <div class="split-card">
-      <div class="split-head"><strong>${escapeHtml(title)}</strong><span class="mono">£${money(budget.income)}</span></div>
-      ${rows}
-      ${budget.transfers_in ? `<div class="split-label"><span>From others</span><span class="mono">+£${money(budget.transfers_in)}</span></div>` : ""}
-      ${budget.transfers_out ? `<div class="split-label"><span>To others</span><span class="mono">\u2212£${money(budget.transfers_out)}</span></div>` : ""}
-      <div class="split-foot"><span>Unallocated</span><span class="mono ${budget.free < 0 ? "red" : ""}">£${money(budget.free)}</span></div>
-    </div>`;
-}
-
-function renderBudget(el, ov) {
-  const planned = ov.people.filter(
-    (p) => p.budget.income > 0 || p.budget.transfers_in > 0 || Object.values(p.budget.buckets).some((b) => b.amount > 0)
   );
-  if (!planned.length) {
-    el.innerHTML = '<div class="empty">No income or items planned yet. Add them on the Budget page.</div>';
-    return;
-  }
-  el.innerHTML = `<div class="split-cards">${planned.map((p) => splitCard(p.name, p.budget)).join("")}${
-    planned.length > 1 ? splitCard("Household total", ov.totals.budget) : ""
-  }</div>`;
 }

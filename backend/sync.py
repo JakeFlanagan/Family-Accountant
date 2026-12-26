@@ -110,7 +110,8 @@ def sync_connection(connection_id, http=None, today=None):
 
         remote_by_id = {r["id"]: r for r in remote}
         linked = conn.execute(
-            "SELECT id, name, external_id, txn_through FROM accounts WHERE connection_id = ?", (connection_id,)
+            "SELECT id, name, external_id, txn_through, balance_source, bank_balance FROM accounts "
+            "WHERE connection_id = ?", (connection_id,)
         ).fetchall()
         summary = {"ok": True, "accounts": 0, "new_transactions": 0, "errors": [], "warnings": warnings,
                    "renamed": follow_bank_names(conn, linked, c["remote_accounts"], remote_by_id)}
@@ -121,10 +122,16 @@ def sync_connection(connection_id, http=None, today=None):
                 continue
             try:
                 bal = provider.balance(secrets, acc["external_id"])
-                conn.execute(
-                    "UPDATE accounts SET balance = ?, balance_updated = ?, balance_source = ? WHERE id = ?",
-                    (bal, today.isoformat(), c["provider"], acc["id"]),
-                )
+                if keeps_override(acc, bal):
+                    # The bank still says what it said when the balance was
+                    # typed in, so it hasn't caught up: keep the typed figure.
+                    pass
+                else:
+                    conn.execute(
+                        "UPDATE accounts SET balance = ?, balance_updated = ?, balance_source = ?, "
+                        "bank_balance = ?, override_at = NULL WHERE id = ?",
+                        (bal, today.isoformat(), c["provider"], bal, acc["id"]),
+                    )
                 if info.get("transactions"):
                     start = today - timedelta(days=HISTORY_DAYS)
                     if acc["txn_through"]:
@@ -152,6 +159,12 @@ def sync_connection(connection_id, http=None, today=None):
         return summary
     finally:
         conn.close()
+
+
+def keeps_override(acc, bank_figure):
+    """A typed-in balance stands until the bank reports a different figure."""
+    return (acc["balance_source"] == "override" and acc["bank_balance"] is not None
+            and bank_figure is not None and abs(bank_figure - acc["bank_balance"]) < 0.005)
 
 
 def sync_all(http=None):

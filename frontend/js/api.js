@@ -1,3 +1,4 @@
+import { sharedState } from "./state.js";
 let onUnauthorized = () => {};
 
 export function setUnauthorizedHandler(handler) {
@@ -40,6 +41,7 @@ export const deleteProfile = (id) => request(`/api/profiles/${id}`, { method: "D
 
 // Overview
 export const getOverview = (days) => request(`/api/overview?days=${days}`);
+export const getState = (days = 14, months = 12) => request(`/api/state?days=${days}&months=${months}`);
 
 // Accounts
 export const getAccounts = () => request("/api/accounts");
@@ -71,7 +73,12 @@ export const deleteConnection = (id) => request(`/api/connections/${id}`, { meth
 export const previewStatement = (accountId, body) => request(`/api/accounts/${accountId}/statement/preview`, json("POST", body));
 export const importStatement = (accountId, body) => request(`/api/accounts/${accountId}/statement/import`, json("POST", body));
 export const getTransactions = (accountId, limit = 60) => request(`/api/accounts/${accountId}/transactions?limit=${limit}`);
+export const markDone = (key) => request("/api/events/done", json("POST", { key }));
+export const unmarkDone = (key) => request("/api/events/done", json("DELETE", { key }));
+export const clearBalanceOverride = (id) => request(`/api/accounts/${id}/balance/override`, { method: "DELETE" });
 export const dismiss = (key) => request("/api/dismissals", json("POST", { key }));
+export const matchTransaction = (key, transactionIds, remember) =>
+  request("/api/matches", json("POST", { key, transaction_ids: transactionIds, remember }));
 
 // Per-person settings
 export const getSettings = (pid) => request(`/api/profiles/${pid}/settings`);
@@ -124,3 +131,7 @@ const qs = (params) =>
 export const getTransactionMonths = () => request("/api/transactions/months");
 export const searchTransactions = (params) => request(`/api/transactions?${qs(params)}`);
 export const getForecast = (months) => request(`/api/forecast?months=${months}`);
+
+// The whole household picture, shared by every page until something changes.
+export const householdState = (days = 14, months = 12) =>
+  sharedState(`${days}|${months}`, () => getState(days, months));

@@ -91,7 +91,8 @@ CREATE TABLE IF NOT EXISTS transfers (
     weekday INTEGER,
     week_ordinal INTEGER,
     interval_weeks INTEGER,
-    anchor_date TEXT
+    anchor_date TEXT,
+    by_hand INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS connections (
@@ -130,4 +131,31 @@ CREATE TABLE IF NOT EXISTS import_formats (
 CREATE TABLE IF NOT EXISTS dismissals (
     key TEXT PRIMARY KEY,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- A planned payment marked by hand as already gone through (or arrived),
+-- for when the bank's data is behind. Keyed like manual_matches.
+CREATE TABLE IF NOT EXISTS event_overrides (
+    key TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- A planned item matched by hand to the transaction(s) that paid it.
+CREATE TABLE IF NOT EXISTS manual_matches (
+    key TEXT PRIMARY KEY,
+    transaction_ids TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Remembered from a hand match: this item can also be paid on this account
+-- by a transaction whose description carries these words.
+CREATE TABLE IF NOT EXISTS match_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_type TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    leg TEXT NOT NULL DEFAULT '',
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    pattern TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (source_type, source_id, leg, account_id, pattern)
 );

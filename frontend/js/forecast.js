@@ -2,7 +2,7 @@
 // month-end balances rebuilt from past transactions.
 import * as api from "./api.js";
 import { escapeHtml } from "./state.js";
-import { money, sectionHead } from "./format.js";
+import { money, sectionHead, accountLabel, shortDate } from "./format.js";
 
 // Categorical slots in fixed order, checked for colour-blind separation.
 const SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"];
@@ -12,9 +12,43 @@ const monthName = (key, short = false) =>
 
 let horizon = 12;
 
+// The hub account a week at a time, Monday to Sunday: where the money comes
+// from and goes each week, and what's left at the end of it.
+function weeksSection(data) {
+  if (!data.weeks || !data.weeks.length) return "";
+  const addDays = (iso, n) => {
+    const d = new Date(`${iso}T12:00:00`);
+    d.setDate(d.getDate() + n);
+    return d.toISOString().slice(0, 10);
+  };
+  const lowest = data.weeks.reduce((a, w) => (w.low < a.low ? w : a), data.weeks[0]);
+  const acc = data.accounts.find((a) => a.id === data.hub.id);
+  const hubName = acc ? accountLabel(acc.owner, acc.name) : data.hub.name;
+  return `
+    <section class="section">
+      ${sectionHead(2, `${escapeHtml(hubName)}, week by week`)}
+      <p class="section-note">Monday to Sunday, everything in and out of ${escapeHtml(hubName)}. Pay and benefits due on a weekend or bank holiday arrive the working day before; bills and moves go the working day after. Its lowest point in these weeks is <b>£${money(lowest.low)}</b>${lowest.low_date ? ` on ${shortDate(lowest.low_date)}, after ${escapeHtml(lowest.low_name)}` : ""}.</p>
+      <div class="scroll-x"><table class="lt">
+        <thead><tr><th>Week</th><th class="num">Starts £</th><th class="num">In £</th><th class="num">Bills £</th><th class="num">Onto cards £</th><th class="num">Savings £</th><th class="num">Ends £</th><th class="num">Lowest £</th></tr></thead>
+        <tbody>
+          ${data.weeks.map((w, i) => `<tr>
+            <td>${shortDate(w.start)} to ${shortDate(addDays(w.start, 6))} <span class="muted tiny mono">wk ${w.week}${i === 0 ? ", this week" : ""}</span>${Object.entries(w.holidays || {}).map(([d, n]) => `<br><span class="ribbon inline" title="${escapeHtml(n)}">Bank holiday ${shortDate(d)}</span>`).join("")}</td>
+            <td class="num">${money(w.opening)}</td>
+            <td class="num blue">${w.income ? money(w.income) : ""}</td>
+            <td class="num">${w.bills ? money(w.bills) : ""}</td>
+            <td class="num">${w.cards ? money(w.cards) : ""}</td>
+            <td class="num">${w.savings ? money(w.savings) : ""}${w.moves ? ` <span class="muted tiny" title="Other moves between our accounts">${money(w.moves, { sign: true })}</span>` : ""}</td>
+            <td class="num strong">${money(w.closing)}</td>
+            <td class="num ${w.low < 0 ? "red strong" : ""}" title="${w.low_date ? escapeHtml(`${w.low_date}: ${w.low_name}`) : ""}">${money(w.low)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table></div>
+    </section>`;
+}
+
 export async function renderForecast(container) {
-  const data = await api.getForecast(horizon);
-  const accName = (a) => (a.owner === "Household" || a.name.startsWith(a.owner) ? a.name : `${a.owner} ${a.name}`);
+  const data = await api.householdState(14, horizon).then((st) => st.forecast);
+  const accName = (a) => accountLabel(a.owner, a.name);
   const rows = [
     ...data.history.map((h) => ({ month: h.month, balances: h.balances, past: true })),
     ...data.forecast.map((f) => ({ ...f, past: false })),
@@ -48,13 +82,14 @@ export async function renderForecast(container) {
       )}
       <p class="section-note">Every income, bill, top-up and transfer on its schedule, with the settings as they are now, run forward from today's balances. Spending cards count as spent. Past months are rebuilt from the transactions held.</p>
       <div class="cards">
-        ${savingsAcc ? `<div class="card"><div class="mono kicker">${escapeHtml(savingsAcc.name)} by ${monthName(last.month)}</div><div class="hero">£${money(last.balances[savingsAcc.id] ?? 0)}</div><div class="muted tiny">from £${money(savingsAcc.balance)} today</div></div>` : ""}
-        ${hb && lowest ? `<div class="card ${lowest.balance < 0 ? "bad" : ""}"><div class="mono kicker">${escapeHtml(hb.name)} at its lowest</div><div class="hero ${lowest.balance < 0 ? "red" : ""}">£${money(lowest.balance)}</div><div class="muted tiny">${lowest.date.slice(8)} ${monthName(lowest.date)}, after ${escapeHtml(lowest.name)}${lowest.balance < 0 ? `. A float of £${money(-lowest.balance)} keeps it above zero.` : ""}</div></div>` : ""}
-        <div class="card"><div class="mono kicker">Left over, average month</div><div class="hero ${avgNet < 0 ? "red" : ""}">£${money(avgNet)}</div><div class="muted tiny">income less bills, top-ups and savings; stays in ${hb ? escapeHtml(hb.name) : "the pot"}</div></div>
+        ${savingsAcc ? `<div class="card"><div class="mono kicker">${escapeHtml(accName(savingsAcc))} by ${monthName(last.month)}</div><div class="hero">£${money(last.balances[savingsAcc.id] ?? 0)}</div><div class="muted tiny">from £${money(savingsAcc.balance)} today</div></div>` : ""}
+        ${hb && lowest ? `<div class="card ${lowest.balance < 0 ? "bad" : ""}"><div class="mono kicker">${escapeHtml(accName(hb))} at its lowest</div><div class="hero ${lowest.balance < 0 ? "red" : ""}">£${money(lowest.balance)}</div><div class="muted tiny">${lowest.date.slice(8)} ${monthName(lowest.date)}, after ${escapeHtml(lowest.name)}${lowest.balance < 0 ? `. A float of £${money(-lowest.balance)} keeps it above zero.` : ""}</div></div>` : ""}
+        <div class="card"><div class="mono kicker">Left over, average month</div><div class="hero ${avgNet < 0 ? "red" : ""}">£${money(avgNet)}</div><div class="muted tiny">income less bills, top-ups and savings; stays in ${hb ? escapeHtml(accName(hb)) : "the pot"}</div></div>
       </div>
     </section>
+    ${weeksSection(data)}
     <section class="section">
-      ${sectionHead(2, "Balances, month end")}
+      ${sectionHead(3, "Balances, month end")}
       ${series.length ? `<div class="chart" id="fc-chart"></div>
       <div class="legend" aria-label="Key">
         ${series.map((s) => `<span><i style="background:${s.color}"></i>${escapeHtml(accName(s))}</span>`).join("")}
@@ -62,17 +97,18 @@ export async function renderForecast(container) {
       </div>` : '<div class="empty">No account balances move in this plan.</div>'}
     </section>
     <section class="section">
-      ${sectionHead(3, "Month by month")}
+      ${sectionHead(4, "Month by month")}
+      <p class="section-note">This month counts from today: anything already in the balances isn't counted again. Weekly top-ups go out four or five times a month, so a <b>5 wks</b> month leaves less over (or goes below zero) and the four-week months make it back. Income runs high in months with two 4-weekly payments. Money counts in the month it's due: UC due on the 3rd is January's even when a weekend brings it in on 31 December. The balance columns go by the day money actually moves.</p>
       <div class="scroll-x"><table class="lt">
         <thead><tr><th>Month</th><th class="num">Income £</th><th class="num">Bills £</th><th class="num">Own wants £</th><th class="num">Top-ups £</th><th class="num">Savings £</th><th class="num">Left £</th>
-          ${hb ? `<th class="num">${escapeHtml(hb.name)} end £</th><th class="num">Lowest £</th>` : ""}
-          ${savingsAcc ? `<th class="num">${escapeHtml(savingsAcc.name)} £</th>` : ""}</tr></thead>
+          ${hb ? `<th class="num">${escapeHtml(accName(hb))} end £</th><th class="num">Lowest £</th>` : ""}
+          ${savingsAcc ? `<th class="num">${escapeHtml(accName(savingsAcc))} £</th>` : ""}</tr></thead>
         <tbody>
           ${data.forecast.map((f) => {
             const low = hb ? f.lows[hb.id] : null;
             return `<tr>
               <td>${monthName(f.month)}</td><td class="num blue">${money(f.income)}</td><td class="num">${money(f.needs)}</td><td class="num">${money(f.wants)}</td>
-              <td class="num">${money(f.topups)}</td><td class="num">${money(f.savings)}</td><td class="num ${f.net < 0 ? "red" : ""}">${money(f.net, { sign: true })}</td>
+              <td class="num">${money(f.topups)}${f.topup_weeks >= 5 ? ' <span class="pill" title="A weekly top-up goes five times this month">5 wks</span>' : ""}</td><td class="num">${money(f.savings)}</td><td class="num ${f.net < 0 ? "red" : ""}">${money(f.net, { sign: true })}</td>
               ${hb ? `<td class="num">${money(f.balances[hb.id] ?? 0)}</td><td class="num ${low && low.balance < 0 ? "red strong" : ""}" title="${low ? escapeHtml(`${low.date}: ${low.name}`) : ""}">${low ? money(low.balance) : ""}</td>` : ""}
               ${savingsAcc ? `<td class="num">${money(f.balances[savingsAcc.id] ?? 0)}</td>` : ""}
             </tr>`;

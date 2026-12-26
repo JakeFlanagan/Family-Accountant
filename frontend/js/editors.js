@@ -4,7 +4,7 @@ import * as api from "./api.js";
 import { escapeHtml, notifyChange } from "./state.js";
 import { openModal, closeModal } from "./modal.js";
 import { renderScheduleFields, readScheduleFields } from "./schedule.js";
-import { ROLE_LABELS, money } from "./format.js";
+import { ROLE_LABELS, money, accountLabel } from "./format.js";
 
 const DEFAULT_ROLE = { income: "income", needs: "bills", wants: "spending", savings: "savings" };
 
@@ -23,7 +23,10 @@ function accountOptions(accounts, profiles, selectedId) {
       const own = accounts.filter((a) => a.profile_id === p.id);
       if (!own.length) return "";
       return `<optgroup label="${escapeHtml(p.name)}">${own
-        .map((a) => `<option value="${a.id}" ${a.id === selectedId ? "selected" : ""}>${escapeHtml(p.name)} ${escapeHtml(a.name)}${a.bank ? ` (${escapeHtml(a.bank)})` : ""}</option>`)
+        .map((a) => {
+          const name = a.name.toLowerCase().startsWith(p.name.toLowerCase()) ? a.name : `${p.name} ${a.name}`;
+          return `<option value="${a.id}" ${a.id === selectedId ? "selected" : ""}>${escapeHtml(name)}${a.bank ? ` (${escapeHtml(a.bank)})` : ""}</option>`;
+        })
         .join("")}</optgroup>`;
     })
     .join("");
@@ -33,7 +36,10 @@ function accountOptions(accounts, profiles, selectedId) {
 function guessAccount(accounts, profileId, kind) {
   const role = DEFAULT_ROLE[kind];
   const match = accounts.find((a) => a.profile_id === profileId && a.role === role);
-  return match ? match.id : null;
+  if (match) return match.id;
+  // Everything runs through the household's bills account unless said otherwise.
+  const hub = accounts.find((a) => a.role === "bills" && a.owner === "Household");
+  return hub ? hub.id : null;
 }
 
 function readNumber(body, selector) {
@@ -128,12 +134,15 @@ export function openLineItemModal({ profiles, accounts, profileId, bucket, label
   const accountId = existing ? existing.account_id : guessAccount(accounts, profileId, bucket);
   const status = existing ? existing.status : "normal";
   const label = (labels && labels[bucket]) || { needs: "Bill", wants: "Spending item", savings: "Savings item" }[bucket];
+  // Set by the standing order(s) that pay it: one number, typed in the order.
+  const fromTransfer = !!(existing && existing.from_transfer);
+  const payers = existing && existing.paid_by && existing.paid_by.length ? existing.paid_by.map((t) => escapeHtml(t.name)).join(" and ") : "";
   openModal(
     `
     <h3>${existing ? "Edit" : "Add"} item <span class="muted">· ${escapeHtml(label)}</span></h3>
     <form class="form" novalidate>
       <div class="form-row">
-        ${choosePerson || existing ? personSelect(profiles, profileId, "Who it's for") : ""}
+        ${choosePerson || existing ? personSelect(profiles, profileId, "Whose money (Household = shared)") : ""}
         ${isSavings ? "" : `<label class="field">Counts as
           <select id="ed-bucket">
             <option value="needs" ${bucket === "needs" ? "selected" : ""}>${escapeHtml((labels && labels.needs) || "Needs")}</option>
@@ -142,9 +151,10 @@ export function openLineItemModal({ profiles, accounts, profileId, bucket, label
       </div>
       <label class="field">Name<input id="ed-name" value="${existing ? escapeHtml(existing.name) : ""}"></label>
       <div class="form-row">
-        <label class="field">Amount £<input id="ed-amount" class="num-input" inputmode="decimal" value="${existing ? existing.amount.toFixed(2) : ""}"></label>
+        <label class="field">${fromTransfer ? "A month £" : "Amount £"}<input id="ed-amount" class="num-input" inputmode="decimal" value="${existing ? existing.amount.toFixed(2) : ""}" ${fromTransfer ? "readonly" : ""}></label>
         <label class="field">${isSavings ? "Goes to" : "Paid from"}<select id="ed-account">${accountOptions(accounts, profiles, accountId)}</select></label>
       </div>
+      ${fromTransfer ? `<p class="section-note">This figure comes from ${payers}. Change the transfer and this line, the budget and the forecast all follow.</p>` : payers ? `<p class="section-note">${payers} works its size out from this line, so it pays for it on the timeline.</p>` : ""}
       ${isSavings ? "" : `<label class="check"><input type="checkbox" id="ed-essential" ${existing && existing.essential ? "checked" : ""}> Essential: must be paid whatever happens</label>`}
       <label class="field">Flag
         <select id="ed-status">
@@ -153,11 +163,11 @@ export function openLineItemModal({ profiles, accounts, profileId, bucket, label
           <option value="urgent" ${status === "urgent" ? "selected" : ""}>Urgent</option>
         </select>
       </label>
-      ${isSavings ? '<p class="section-note">Savings are allocations, so they carry no date and stay off the timeline.</p>' : '<div id="ed-schedule" class="form"></div>'}
+      ${isSavings ? '<p class="section-note">Savings are allocations, so they carry no date and stay off the timeline.</p>' : fromTransfer ? "" : '<div id="ed-schedule" class="form"></div>'}
       ${actions(existing)}
     </form>`,
     (body) => {
-      if (!isSavings) {
+      if (!isSavings && !fromTransfer) {
         renderScheduleFields(body.querySelector("#ed-schedule"), existing ? existing.schedule : null, { allowNone: true });
       }
       const pidOf = () => (body.querySelector("#ed-person") ? parseInt(body.querySelector("#ed-person").value, 10) : profileId);
@@ -170,7 +180,7 @@ export function openLineItemModal({ profiles, accounts, profileId, bucket, label
             name: body.querySelector("#ed-name").value.trim(),
             amount: readNumber(body, "#ed-amount"),
             status: body.querySelector("#ed-status").value,
-            schedule: isSavings ? { type: "none" } : readScheduleFields(body.querySelector("#ed-schedule")),
+            schedule: isSavings || fromTransfer ? { type: "none" } : readScheduleFields(body.querySelector("#ed-schedule")),
             show_on_board: false,
             account_id: body.querySelector("#ed-account").value ? parseInt(body.querySelector("#ed-account").value, 10) : null,
           };
@@ -206,6 +216,17 @@ export function openAccountModal({ profiles, profileId, existing = null }) {
       </div>
       <label class="check"><input type="checkbox" id="ed-private" ${existing && existing.private ? "checked" : ""}> Private: don't track this account's balance or spending</label>
       <p class="section-note">For someone's own spending card. Money sent to it counts as spent, and the app never asks for its balance.</p>
+      <h4 class="form-sub">Details</h4>
+      <p class="section-note">For paying in and telling people where to pay. Only a card's last 4 digits are kept: the full number and CVV belong in Proton Pass.</p>
+      <label class="field">Name on account<input id="ed-holder" value="${existing ? escapeHtml(existing.holder || "") : ""}" autocomplete="off"></label>
+      <div class="form-row">
+        <label class="field">Sort code<input id="ed-sort" value="${existing ? escapeHtml(existing.sort_code || "") : ""}" inputmode="numeric" placeholder="12-34-56" autocomplete="off"></label>
+        <label class="field">Account number<input id="ed-accno" value="${existing ? escapeHtml(existing.account_number || "") : ""}" inputmode="numeric" placeholder="12345678" autocomplete="off"></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Card, last 4 digits<input id="ed-last4" value="${existing ? escapeHtml(existing.card_last4 || "") : ""}" inputmode="numeric" maxlength="4" placeholder="1234" autocomplete="off"></label>
+        <label class="field">Card expiry<input id="ed-expiry" value="${existing && existing.card_expiry ? `${existing.card_expiry.slice(5, 7)}/${existing.card_expiry.slice(2, 4)}` : ""}" inputmode="numeric" placeholder="MM/YY" autocomplete="off"></label>
+      </div>
       ${actions(existing, "Delete account")}
     </form>`,
     (body) => {
@@ -218,6 +239,11 @@ export function openAccountModal({ profiles, profileId, existing = null }) {
             balance: readNumber(body, "#ed-balance"),
             profile_id: parseInt(body.querySelector("#ed-person").value, 10),
             private: body.querySelector("#ed-private").checked,
+            holder: body.querySelector("#ed-holder").value.trim(),
+            sort_code: body.querySelector("#ed-sort").value.trim(),
+            account_number: body.querySelector("#ed-accno").value.trim(),
+            card_last4: body.querySelector("#ed-last4").value.trim(),
+            card_expiry: body.querySelector("#ed-expiry").value.trim(),
           };
           if (!data.name) throw new Error("Give the account a name.");
           if (data.private && Number.isNaN(data.balance)) data.balance = 0;
@@ -231,25 +257,153 @@ export function openAccountModal({ profiles, profileId, existing = null }) {
   );
 }
 
-export function openBalanceModal(account) {
+export function openDetailsModal(account, profiles) {
+  const expiry = account.card_expiry ? `${account.card_expiry.slice(5, 7)}/${account.card_expiry.slice(2, 4)}` : "";
+  const rows = [
+    ["Name on account", account.holder],
+    ["Sort code", account.sort_code],
+    ["Account number", account.account_number],
+    ["Card", account.card_last4 ? `ending ${account.card_last4}` : ""],
+    ["Card expiry", expiry],
+  ];
+  const copyable = new Set(["Name on account", "Sort code", "Account number"]);
+  const both = account.sort_code && account.account_number ? `${account.sort_code} ${account.account_number}` : "";
   openModal(
     `
-    <h3>Balance: ${escapeHtml(account.owner)} ${escapeHtml(account.name)}</h3>
+    <h3>Details: ${escapeHtml(accountLabel(account.owner, account.name))}</h3>
+    ${account.bank ? `<p class="section-note">${escapeHtml(account.bank)}</p>` : ""}
+    <table class="lt">
+      <tbody>${rows
+        .map(
+          ([k, v]) => `<tr><th style="width:40%">${k}</th><td class="mono">${v ? escapeHtml(v) : '<span class="muted">not set</span>'}${
+            v && copyable.has(k) ? ` <button type="button" class="btn btn-small" data-copy="${escapeHtml(k === "Sort code" ? v.replace(/-/g, "") : v)}">Copy</button>` : ""
+          }</td></tr>`
+        )
+        .join("")}</tbody>
+    </table>
+    <div id="ed-feedback"></div>
+    <div class="form-actions">
+      ${both ? `<button type="button" class="btn" data-copy="${escapeHtml(both)}">Copy sort code and number</button><span class="spacer"></span>` : ""}
+      <button type="button" class="btn" id="dt-edit">Edit</button>
+      <button type="button" class="btn btn-primary" id="dt-close">Close</button>
+    </div>`,
+    (body) => {
+      body.querySelector("#dt-close").addEventListener("click", closeModal);
+      body.querySelector("#dt-edit").addEventListener("click", () => openAccountModal({ profiles, existing: account }));
+      body.querySelectorAll("[data-copy]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(b.dataset.copy);
+            const was = b.textContent;
+            b.textContent = "Copied";
+            setTimeout(() => (b.textContent = was), 1200);
+          } catch {
+            showError(body, "Couldn't copy: the browser blocked the clipboard.");
+          }
+        })
+      );
+    }
+  );
+}
+
+export function openBalanceModal(account) {
+  const linked = !!account.connection_id;
+  const override = account.balance_source === "override";
+  const bankNote = linked
+    ? `<p class="section-note">The bank last reported <b>£${money(override ? account.bank_balance : account.balance)}</b>. If your banking app shows something different because the bank feed is behind, type what it shows. Your figure is used until the bank reports a new balance${override && account.override_at ? `. You typed this at ${escapeHtml(account.override_at.replace("T", " "))}` : ""}.</p>`
+    : `<p class="section-note">Currently ${money(account.balance)}, last confirmed ${account.balance_updated ? escapeHtml(account.balance_updated) : "never"}. Saving marks it as checked today even if the figure hasn't changed.</p>`;
+  openModal(
+    `
+    <h3>Balance: ${escapeHtml(accountLabel(account.owner, account.name))}</h3>
     <form class="form" novalidate>
-      <p class="section-note">Currently ${money(account.balance)}, last confirmed ${account.balance_updated ? escapeHtml(account.balance_updated) : "never"}. Saving marks it as checked today even if the figure hasn't changed.</p>
+      ${bankNote}
       <label class="field">Balance £<input id="ed-balance" class="num-input" inputmode="decimal" value="${account.balance.toFixed(2)}"></label>
+      <div id="ed-today"></div>
+      ${linked && override ? '<p><button type="button" class="btn btn-small" id="ed-use-bank">Use the bank\'s figure again</button></p>' : ""}
       ${actions(null)}
     </form>`,
     (body) => {
       const input = body.querySelector("#ed-balance");
       input.focus();
       input.select();
+      // Today's planned payments on this account that the app hasn't seen yet:
+      // tick the ones already in the figure being typed.
+      let todays = [];
+      api.getOverview(1).then((ov) => {
+        todays = ov.events.filter((e) => e.account_id === account.id && e.date === ov.today && e.done_by !== "bank");
+        if (!todays.length) return;
+        body.querySelector("#ed-today").innerHTML = `
+          <p class="section-note">Due today on this account. Tick the ones already in this balance so they aren't counted again:</p>
+          ${todays
+            .map(
+              (e, i) => `<label class="check"><input type="checkbox" data-today="${i}" ${e.done ? "checked" : ""}> ${escapeHtml(e.name)} <span class="mono">${money(e.amount, { sign: true })}</span></label>`
+            )
+            .join("")}`;
+      });
+      const useBank = body.querySelector("#ed-use-bank");
+      if (useBank) {
+        useBank.addEventListener("click", () =>
+          guarded(body, async () => {
+            await api.clearBalanceOverride(account.id);
+          })
+        );
+      }
       wire(body, {
         onSave: async () => {
           const balance = readNumber(body, "#ed-balance");
           if (Number.isNaN(balance)) throw new Error("Enter a balance.");
           await api.confirmBalance(account.id, balance);
+          for (const box of body.querySelectorAll("[data-today]")) {
+            const e = todays[parseInt(box.dataset.today, 10)];
+            if (box.checked && !e.done) await api.markDone(e.key);
+            if (!box.checked && e.done_by === "hand") await api.unmarkDone(e.key);
+          }
         },
+      });
+    }
+  );
+}
+
+// One planned payment on the timeline: say whether it has gone through, or
+// edit the bill, income or transfer behind it.
+export function openPaymentModal(event, profiles, accounts) {
+  const what = event.kind === "income" ? "income" : event.kind === "transfer" ? "transfer" : "bill";
+  const verb = event.amount > 0 ? "arrived" : "gone out";
+  const state =
+    event.done_by === "bank"
+      ? `<p class="section-note">Matched to a transaction from the bank today.</p>`
+      : event.done_by === "hand"
+        ? `<p class="section-note">You marked this as already ${verb}, so it isn't counted again in the forecast.</p>`
+        : `<p class="section-note">Not seen in the bank data yet, so the forecast still counts it. If it has already ${verb} and the balance shows it, mark it here.</p>`;
+  openModal(
+    `
+    <h3>${escapeHtml(event.name)}</h3>
+    <form class="form" novalidate>
+      <p><span class="mono">${money(event.amount, { sign: true })}</span> · ${escapeHtml(event.date)} · ${escapeHtml(event.account_name || "no account")}${event.person ? ` · ${escapeHtml(event.person)}` : ""}</p>
+      ${state}
+      <div id="ed-feedback"></div>
+      <div class="form-actions">
+        <button type="button" class="btn" id="ed-edit">Edit this ${what}</button>
+        <span class="spacer"></span>
+        ${
+          event.done_by === "hand"
+            ? '<button type="button" class="btn" id="ed-undo">Not gone through yet</button>'
+            : event.done_by === "bank"
+              ? ""
+              : `<button type="submit" class="btn btn-primary" id="ed-mark">Already ${verb}</button>`
+        }
+      </div>
+    </form>`,
+    (body) => {
+      body.querySelector("#ed-edit").addEventListener("click", () => {
+        closeModal();
+        openEventEditor(event, profiles, accounts);
+      });
+      const undo = body.querySelector("#ed-undo");
+      if (undo) undo.addEventListener("click", () => guarded(body, () => api.unmarkDone(event.key)));
+      body.querySelector("form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (body.querySelector("#ed-mark")) guarded(body, () => api.markDone(event.key));
       });
     }
   );
@@ -314,6 +468,7 @@ export function openTransferModal({ profiles, accounts, existing = null, prefill
         <label class="field">Label<input id="ed-name" value="${existing ? escapeHtml(existing.custom_name || "") : ""}" placeholder="optional"></label>
       </div>
       <div id="ed-schedule" class="form"></div>
+      <label class="check"><input type="checkbox" id="ed-by-hand" ${existing && existing.by_hand ? "checked" : ""}> I make this one myself <span class="muted tiny">it lands the day I do it, weekends and bank holidays included. Leave unticked for a standing order, which waits for the next working day.</span></label>
       <p class="section-note">Moves between two of one person's accounts don't change their budget. Regular moves to someone else's account count as money out for one and in for the other.</p>
       ${actions(existing)}
     </form>`,
@@ -322,25 +477,42 @@ export function openTransferModal({ profiles, accounts, existing = null, prefill
       const modeNow = () => body.querySelector('input[name="ed-mode"]:checked').value;
       const linesBox = body.querySelector("#ed-lines");
       const chosen = new Set(existing ? existing.line_item_ids || [] : []);
-      let linesLoaded = false;
+      let lines = null;
+      const drawLines = () => {
+        const mode = modeNow();
+        if (mode === "wants_weekly" || !lines) return;
+        const label = (l) => `${escapeHtml(l.person)}: ${escapeHtml(l.name)}`;
+        if (mode === "fixed") {
+          // Picked: the line takes its monthly figure from this order.
+          const one = [...chosen][0];
+          linesBox.innerHTML = `<label class="field">Counts in the budget as
+            <select id="ed-line"><option value="">Nothing, just a move</option>${lines
+              // Not a line a worked-out top-up already reads its size from.
+              .filter((l) => !l.paid_by.some((t) => t.amount_mode === "line_weekly" && (!existing || t.id !== existing.id)))
+              .map((l) => `<option value="${l.id}" ${l.id === one ? "selected" : ""}>${label(l)}</option>`).join("")}</select>
+            <span class="muted tiny">Pick the budget line this standing order pays for. The line then shows this order's amount as a monthly figure, so the number is only typed here.</span></label>`;
+        } else {
+          linesBox.innerHTML = `<div class="field">Lines this top-up pays for<div class="checks">${lines
+            .filter((l) => l.bucket !== "savings" && !l.from_transfer)
+            .map((l) => `<label class="check"><input type="checkbox" data-line="${l.id}" ${chosen.has(l.id) ? "checked" : ""}> ${label(l)} <span class="muted mono">£${money(l.monthly)}/month</span></label>`)
+            .join("")}</div></div>`;
+        }
+      };
       const loadLines = async () => {
-        if (linesLoaded) return;
-        linesLoaded = true;
+        if (lines) return drawLines();
         linesBox.innerHTML = '<p class="section-note">Loading bill lines…</p>';
         try {
-          const hb = await api.getHousehold();
-          const lines = hb.lines.filter((l) => l.bucket !== "savings").sort((a, b) => a.person.localeCompare(b.person) || a.name.localeCompare(b.name));
-          linesBox.innerHTML = `<div class="field">Lines this top-up pays for<div class="checks">${lines
-            .map((l) => `<label class="check"><input type="checkbox" data-line="${l.id}" ${chosen.has(l.id) ? "checked" : ""}> ${escapeHtml(l.person)}: ${escapeHtml(l.name)} <span class="muted mono">£${money(l.monthly)}/month</span></label>`)
-            .join("")}</div></div>`;
+          const st = await api.householdState();
+          lines = st.household.lines.slice().sort((a, b) => a.person.localeCompare(b.person) || a.name.localeCompare(b.name));
+          drawLines();
         } catch (err) {
           linesBox.innerHTML = `<div class="notice red">${escapeHtml(err.message || err)}</div>`;
         }
       };
       const syncMode = () => {
         body.querySelector("#ed-amount-field").classList.toggle("hidden", modeNow() !== "fixed");
-        linesBox.classList.toggle("hidden", modeNow() !== "line_weekly");
-        if (modeNow() === "line_weekly") loadLines();
+        linesBox.classList.toggle("hidden", modeNow() === "wants_weekly");
+        if (modeNow() !== "wants_weekly") loadLines();
       };
       body.querySelectorAll('input[name="ed-mode"]').forEach((r) => r.addEventListener("change", syncMode));
       syncMode();
@@ -350,7 +522,10 @@ export function openTransferModal({ profiles, accounts, existing = null, prefill
           const data = {
             name: body.querySelector("#ed-name").value.trim(),
             amount_mode: modeNow(),
-            line_item_ids: [...body.querySelectorAll("[data-line]:checked")].map((c) => parseInt(c.dataset.line, 10)),
+            by_hand: body.querySelector("#ed-by-hand").checked,
+            line_item_ids: body.querySelector("#ed-line")
+              ? (body.querySelector("#ed-line").value ? [parseInt(body.querySelector("#ed-line").value, 10)] : [])
+              : [...body.querySelectorAll("[data-line]:checked")].map((c) => parseInt(c.dataset.line, 10)),
             amount: modeNow() === "fixed" ? readNumber(body, "#ed-amount") : null,
             from_account_id: pick("#ed-from"),
             to_account_id: pick("#ed-to"),
@@ -361,6 +536,7 @@ export function openTransferModal({ profiles, accounts, existing = null, prefill
           if (data.amount_mode === "fixed" && (Number.isNaN(data.amount) || data.amount <= 0)) throw new Error("Enter an amount.");
           if (data.amount_mode === "line_weekly" && !data.line_item_ids.length) throw new Error("Tick the lines this top-up pays for.");
           if (data.amount_mode !== "fixed" && data.schedule.type === "once") throw new Error("A worked-out amount needs a repeating schedule, e.g. every 1 week.");
+          if (data.schedule.type === "once") data.line_item_ids = [];
           if (existing) await api.updateTransfer(existing.id, data);
           else await api.createTransfer(data);
         },
@@ -372,18 +548,17 @@ export function openTransferModal({ profiles, accounts, existing = null, prefill
 
 // Open the right editor for a timeline event.
 export async function openEventEditor(event, profiles, accounts) {
+  const st = await api.householdState();
+  const hb = st.household;
+  const id = event.source.id;
   if (event.source.type === "transfer") {
-    const list = await api.getTransfers();
-    const existing = list.find((x) => x.id === event.source.id);
+    const existing = st.transfers.find((x) => x.id === id);
     if (existing) openTransferModal({ profiles, accounts, existing });
   } else if (event.source.type === "income") {
-    const list = await api.getIncome(event.profile_id);
-    const existing = list.find((x) => x.id === event.source.id);
-    if (existing) openIncomeModal({ profiles, accounts, profileId: event.profile_id, existing });
+    const existing = hb.income_lines.find((x) => x.id === id);
+    if (existing) openIncomeModal({ profiles, accounts, profileId: existing.profile_id, existing });
   } else {
-    const [list, settings] = await Promise.all([api.getLineItems(event.profile_id), api.getSettings(event.profile_id)]);
-    const existing = list.find((x) => x.id === event.source.id);
-    const labels = { needs: settings.needs_label, wants: settings.wants_label, savings: settings.savings_label };
-    if (existing) openLineItemModal({ profiles, accounts, profileId: event.profile_id, bucket: existing.bucket, labels, existing });
+    const existing = hb.lines.find((x) => x.id === id);
+    if (existing) openLineItemModal({ profiles, accounts, profileId: existing.profile_id, bucket: existing.bucket, labels: hb.labels, existing });
   }
 }

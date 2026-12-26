@@ -2,7 +2,7 @@
 import * as api from "./api.js";
 import { escapeHtml, notifyChange } from "./state.js";
 import { openModal, closeModal } from "./modal.js";
-import { money, shortDate, ROLE_LABELS } from "./format.js";
+import { money, shortDate, ROLE_LABELS, accountLabel } from "./format.js";
 
 const STATUS = {
   active: ["ok", "Connected"],
@@ -138,7 +138,7 @@ export async function openLinkModal(connectionId) {
     return `
       <option value="">Don't use</option>
       ${others
-        .map((a) => `<option value="${a.id}" ${a.id === current ? "selected" : ""}>${escapeHtml(a.owner)} ${escapeHtml(a.name)}</option>`)
+        .map((a) => `<option value="${a.id}" ${a.id === current ? "selected" : ""}>${escapeHtml(accountLabel(a.owner, a.name))}</option>`)
         .join("")}
       <option value="new">New account…</option>`;
   };
@@ -298,7 +298,7 @@ export function openImportModal(account) {
   let mapping = null;
   openModal(
     `
-    <h3>Import statement: ${escapeHtml(account.owner)} ${escapeHtml(account.name)}</h3>
+    <h3>Import statement: ${escapeHtml(accountLabel(account.owner, account.name))}</h3>
     <div class="form">
       <label class="field">Statement file (CSV, OFX or QFX)<input type="file" id="im-file" accept=".csv,.ofx,.qfx,text/csv"></label>
       <div id="im-body"></div>
@@ -392,7 +392,7 @@ export async function openTransactionsModal(account) {
   const rows = await api.getTransactions(account.id, 100);
   openModal(
     `
-    <h3>Transactions: ${escapeHtml(account.owner)} ${escapeHtml(account.name)}</h3>
+    <h3>Transactions: ${escapeHtml(accountLabel(account.owner, account.name))}</h3>
     ${
       rows.length
         ? `<div class="scroll-x"><table class="lt">

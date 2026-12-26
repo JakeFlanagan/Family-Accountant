@@ -177,3 +177,14 @@ def test_failed_route_does_not_leave_database_locked(client):
     other.rollback()
     other.close()
     assert client.get(f"/api/profiles/{pid}/line_items").get_json() == []
+
+
+def test_finished_one_off_lists_without_next_date(client):
+    pid = _profile_id(client)
+    resp = client.post(f"/api/profiles/{pid}/line_items", json={
+        "bucket": "needs", "name": "Overdraft", "amount": 400.00,
+        "schedule": {"type": "once", "anchor_date": "2020-01-03"},
+    })
+    assert resp.status_code == 201, resp.get_json()
+    rows = client.get(f"/api/profiles/{pid}/line_items").get_json()
+    assert rows[0]["next_date"] is None

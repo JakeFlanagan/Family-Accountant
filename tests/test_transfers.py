@@ -201,3 +201,86 @@ def test_monthly_schedule_with_start_date():
     assert sm.next_occurrence(s, d(2026, 12, 1)) == d(2027, 1, 16)
     assert sm.next_occurrence(s, d(2027, 1, 16), inclusive=False) == d(2027, 2, 16)
     assert sm.next_occurrence({**s, "anchor_date": None}, d(2026, 12, 1)) == d(2026, 12, 16)
+
+
+def test_names_do_not_repeat_the_owner(client):
+    profiles = client.get("/api/profiles").get_json()
+    a, b = profiles[0]["id"], profiles[1]["id"]
+    src = client.post(f"/api/profiles/{a}/accounts", json={"name": "Income", "role": "income"}).get_json()
+    owner = profiles[1]["name"]
+    dst = client.post(f"/api/profiles/{b}/accounts", json={"name": f"{owner} Bills", "role": "bills"}).get_json()
+    t = _transfer(client, src, dst).get_json()
+    assert t["to_name"] == f"{owner} Bills"
+    assert t["from_name"] == f"{profiles[0]['name']} Income"
+
+
+def test_by_hand_round_trips(client):
+    src, dst = _accounts(client)
+    body = {"from_account_id": src["id"], "to_account_id": dst["id"], "amount": 20, "by_hand": True,
+            "schedule": {"type": "interval_weeks", "interval_weeks": 1, "anchor_date": "2027-01-03"}}
+    t = client.post("/api/transfers", json=body).get_json()
+    assert t["by_hand"] is True
+    t = client.put(f"/api/transfers/{t['id']}", json={**body, "by_hand": False}).get_json()
+    assert t["by_hand"] is False
+
+
+def test_standing_order_sets_its_budget_line(client):
+    """Fuel typed once, as the weekly order: the budget line, the budget
+    page and the line list all read £45 a week as £195 a month."""
+    src, dst = _accounts(client)
+    pid = src["profile_id"]
+    line = client.post(f"/api/profiles/{pid}/line_items", json={
+        "bucket": "needs", "name": "Fuel", "amount": 999, "schedule": {"type": "none"}, "account_id": src["id"],
+    }).get_json()
+    weekly = {"type": "interval_weeks", "interval_weeks": 1, "anchor_date": "2027-01-04"}
+    t = _transfer(client, src, dst, amount=45, schedule=weekly, line_item_ids=[line["id"]]).get_json()
+    assert t["line_item_ids"] == [line["id"]]
+
+    got = next(i for i in client.get(f"/api/profiles/{pid}/line_items").get_json() if i["id"] == line["id"])
+    assert got["amount"] == 195.0 and got["from_transfer"]
+    assert got["paid_by"] == [{"id": t["id"], "name": t["name"], "amount_mode": "fixed"}]
+    hb = client.get("/api/household").get_json()
+    assert next(l for l in hb["lines"] if l["id"] == line["id"])["monthly"] == 195.0
+
+    # Change the order: the line follows.
+    client.put(f"/api/transfers/{t['id']}", json={
+        "amount": 50, "from_account_id": src["id"], "to_account_id": dst["id"], "schedule": weekly,
+        "line_item_ids": [line["id"]],
+    })
+    got = next(i for i in client.get(f"/api/profiles/{pid}/line_items").get_json() if i["id"] == line["id"])
+    assert got["amount"] == round(50 * 52 / 12, 2)
+
+    # The order stands in for the line on the timeline, so it isn't paid twice.
+    ov = client.get("/api/overview?days=60").get_json()
+    assert not [e for e in ov["events"] if e["source"] == {"type": "line_item", "id": line["id"]}]
+
+
+def test_line_links_that_would_double_count_are_refused(client):
+    src, dst = _accounts(client)
+    pid = src["profile_id"]
+    mk = lambda n: client.post(f"/api/profiles/{pid}/line_items", json={
+        "bucket": "needs", "name": n, "amount": 100, "schedule": {"type": "none"}}).get_json()["id"]
+    a, b = mk("Food"), mk("Fuel")
+    weekly = {"type": "interval_weeks", "interval_weeks": 1, "anchor_date": "2027-01-04"}
+    # One fixed amount can't be split over two lines.
+    assert _transfer(client, src, dst, schedule=weekly, line_item_ids=[a, b]).status_code == 400
+    # A one-off isn't a standing order.
+    assert _transfer(client, src, dst, schedule={"type": "once", "anchor_date": "2027-01-04"},
+                     line_item_ids=[a]).status_code == 400
+    # Two fixed orders can share a line (weekly food plus a monthly shop).
+    assert _transfer(client, src, dst, schedule=weekly, line_item_ids=[a]).status_code == 201
+    assert _transfer(client, src, dst, amount=200, line_item_ids=[a]).status_code == 201
+    # But a top-up that works its size out from that line would pay it twice.
+    assert _transfer(client, src, dst, schedule=weekly, amount_mode="line_weekly",
+                     line_item_ids=[a]).status_code == 400
+
+
+def test_state_gives_each_transfer_the_timelines_next_amount(client):
+    src, dst = _accounts(client)
+    _transfer(client, src, dst, amount=45, schedule={"type": "interval_weeks", "interval_weeks": 1,
+                                                     "anchor_date": date.today().isoformat()})
+    st = client.get("/api/state?days=14").get_json()
+    t = st["transfers"][0]
+    ev = next(e for e in st["overview"]["events"]
+              if e.get("leg") == "transfer_out" and e["source"]["id"] == t["id"] and e["date"] == t["next_date"])
+    assert t["next_amount"] == -ev["amount"] == 45

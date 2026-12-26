@@ -4,9 +4,11 @@ Everyone's income goes into one pot and is split by the household's
 percentages (Needs / Wants / Savings). Every bill keeps who it's for (its
 profile) and which account pays it, so each person's share can be seen.
 
-Wants are shared out first: each person gets their share of the Wants pot,
-their own Wants items (subscriptions) come out of that share, and the rest is
-what their spending card gets.
+Shared Wants come off the top: anything that belongs to the household (or to
+someone without a share, like a child) is paid before the Wants pot is split.
+Then each person gets their share of what's left, their own Wants items
+(subscriptions) come out of that share, and the rest is what their spending
+card gets.
 
 Amounts are compared per month. Something paid every 4 weeks lands 13 times a
 year, so it counts as 13/12 of a payment each month.
@@ -58,7 +60,10 @@ def household_budget(profiles, settings, income, items):
             "room": _r(target - planned),
         }
 
-    wants_pool = total * pcts["wants"]
+    share_of = {p["id"]: p.get("wants_share") or 0.0 for p in profiles}
+    shared_wants = sum(it["monthly"] for it in monthly
+                       if it["bucket"] == "wants" and not share_of.get(it["profile_id"]))
+    wants_pool = max(0.0, total * pcts["wants"] - shared_wants)
     people = []
     for p in profiles:
         mine = [it for it in monthly if it["profile_id"] == p["id"]]
@@ -83,6 +88,50 @@ def household_budget(profiles, settings, income, items):
         "income": _r(total),
         "buckets": buckets,
         "essential": _r(sum(it["monthly"] for it in monthly if it.get("essential"))),
+        # Wants paid for everyone before the pot is split, and what's split.
+        "shared_wants": _r(shared_wants),
+        "wants_pool": _r(wants_pool),
         "people": people,
         "reset_profile_id": house["id"] if house else None,
     }
+
+
+def repeats(transfer):
+    return (transfer.get("schedule") or {}).get("type") not in (None, "once", "none")
+
+
+def paid_by(items, transfers):
+    """Which repeating transfers pay for each bill line, by line id.
+
+    A fixed standing order that names a line is where that line's money is
+    set: the line's monthly figure is the order's, so the budget, the
+    timeline and the forecast all read the one number typed into the order.
+    A top-up that works out its own size (line_weekly) is the other way
+    round: it reads its size from the line.
+    """
+    out = {}
+    for t in transfers:
+        if not repeats(t):
+            continue
+        for i in t.get("line_item_ids") or []:
+            out.setdefault(i, []).append(t)
+    return out
+
+
+def cover_lines(items, transfers):
+    """The bill lines with any amount set by a fixed standing order filled
+    in from it, and each line's paid_by list. Returns new dicts."""
+    by_line = paid_by(items, transfers)
+    out = []
+    for it in items:
+        row = dict(it)
+        ts = by_line.get(it["id"], [])
+        row["paid_by"] = [{"id": t["id"], "name": t["name"], "amount_mode": t.get("amount_mode", "fixed")} for t in ts]
+        fixed = [t for t in ts if t.get("amount_mode", "fixed") == "fixed"]
+        row["from_transfer"] = bool(fixed)
+        if fixed:
+            row["amount"] = _r(sum(per_month(t["amount"], t["schedule"]) for t in fixed))
+            row["schedule"] = {"type": "none", "day": None, "weekday": None, "week_ordinal": None,
+                               "interval_weeks": None, "anchor_date": None}
+        out.append(row)
+    return out

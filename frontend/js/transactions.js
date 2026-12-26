@@ -2,7 +2,7 @@
 // for good, so the month list grows back as far as the data goes.
 import * as api from "./api.js";
 import { escapeHtml } from "./state.js";
-import { money, sectionHead, shortDate } from "./format.js";
+import { money, sectionHead, shortDate, accountLabel } from "./format.js";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const monthName = (key) => `${MONTHS[parseInt(key.slice(5, 7), 10) - 1]} ${key.slice(0, 4)}`;
@@ -15,6 +15,16 @@ const lastDay = (key) => {
 const state = { from: null, to: null, account: "", person: "", q: "", dir: "", hideMoves: true };
 
 export async function renderTransactions(container) {
+  // A link like #transactions?account=9 opens one account's transactions.
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  if (params.has("account")) {
+    state.account = params.get("account");
+    state.person = "";
+    state.q = "";
+    // One account's own list: show moves between our accounts too.
+    state.hideMoves = false;
+    history.replaceState(null, "", "#transactions");
+  }
   const [index, accounts, profiles] = await Promise.all([api.getTransactionMonths(), api.getAccounts(), api.getProfiles()]);
   if (!index.length) {
     container.innerHTML = `<section class="section">${sectionHead(1, "Transactions")}<div class="empty">No transactions yet. Link a bank or import a statement on the Accounts page.</div></section>`;
@@ -37,7 +47,7 @@ export async function renderTransactions(container) {
           .join("")}</select></label>
         <label class="field">Account<select id="tx-account"><option value="">All accounts</option>${accounts
           .filter((a) => !a.private)
-          .map((a) => `<option value="${a.id}" ${String(a.id) === state.account ? "selected" : ""}>${escapeHtml(a.owner)} ${escapeHtml(a.name)}</option>`)
+          .map((a) => `<option value="${a.id}" ${String(a.id) === state.account ? "selected" : ""}>${escapeHtml(accountLabel(a.owner, a.name))}</option>`)
           .join("")}</select></label>
         <label class="field">Money<select id="tx-dir">
           <option value="" ${state.dir === "" ? "selected" : ""}>In and out</option>
@@ -82,7 +92,7 @@ export async function renderTransactions(container) {
             <tbody>${m.transactions
               .map(
                 (t) => `<tr class="${t.internal ? "muted" : ""}">
-                <td class="mono">${shortDate(t.date)}</td><td>${escapeHtml(t.owner)} ${escapeHtml(t.account)}</td>
+                <td class="mono">${shortDate(t.date)}</td><td>${escapeHtml(accountLabel(t.owner, t.account))}</td>
                 <td>${escapeHtml(t.description)}${t.internal ? ' <span class="pill">moved</span>' : ""}${t.status === "pending" ? ' <span class="pill warn">pending</span>' : ""}</td>
                 <td class="num ${t.amount > 0 ? "blue" : ""}">${money(t.amount, { sign: true })}</td></tr>`
               )

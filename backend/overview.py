@@ -9,6 +9,7 @@ from backend import calculations as calc
 from backend import household as hh
 from backend import reconcile
 from backend import schedule as sched_mod
+from backend import workdays
 
 BUCKETS = ("needs", "wants", "savings")
 STALE_AFTER_DAYS = 7
@@ -25,6 +26,50 @@ def occurrences(schedule, start, end):
         found.append(d)
         d = sched_mod.next_occurrence(schedule, d, inclusive=False)
     return found
+
+
+def moved(schedule, start, end, early=False, shift=True):
+    """(due date, day the money moves) pairs with start <= moved < end.
+
+    Pay and benefits due on a weekend or bank holiday arrive the working day
+    before; bills and transfers go the working day after.
+    """
+    out = []
+    for d in occurrences(schedule, start - timedelta(days=7), end + timedelta(days=7)):
+        p = workdays.paid_on(d, early) if shift else d
+        if start <= p < end:
+            out.append((d, p))
+    return out
+
+
+def next_moving(schedule, today, early=False, shift=True):
+    """The next day money actually moves for a schedule, from today on."""
+    if schedule["type"] == "none":
+        return None
+    if not shift:
+        return sched_mod.next_occurrence(schedule, today, inclusive=True)
+    d = sched_mod.next_occurrence(schedule, today - timedelta(days=7), inclusive=True)
+    while d is not None:
+        p = workdays.paid_on(d, early)
+        if p >= today:
+            return p
+        d = sched_mod.next_occurrence(schedule, d, inclusive=False)
+    return None
+
+
+def _moved_note(due, d):
+    """For a payment that isn't on its due day: when it was due and why it moved."""
+    if due == d:
+        return {}
+    return {"due_date": due.isoformat(), "moved_why": workdays.why_moved(due)}
+
+
+def holidays_between(start, end):
+    """{iso date: name} for bank holidays with start <= day < end."""
+    out = {}
+    for y in range(start.year, end.year + 1):
+        out.update({d.isoformat(): n for d, n in workdays.bank_holidays(y).items() if start <= d < end})
+    return out
 
 
 def _money(x):
@@ -51,25 +96,26 @@ def build_events(profiles, income, items, start, end, transfers=(), amounts=None
     names = {p["id"]: p["name"] for p in profiles}
     events = []
     for src in income:
-        for d in occurrences(src["schedule"], start, end):
+        for due, d in moved(src["schedule"], start, end, early=True):
             events.append({
-                "date": d, "profile_id": src["profile_id"], "person": names.get(src["profile_id"], ""),
+                **_moved_note(due, d), "date": d, "profile_id": src["profile_id"], "person": names.get(src["profile_id"], ""),
                 "kind": "income", "name": src["name"], "amount": _money(src["amount"]),
                 "account_id": src.get("account_id"), "source": {"type": "income", "id": src["id"]},
             })
     for item in items:
         if item["bucket"] == "savings" or item["id"] in funded:
             continue
-        for d in occurrences(item["schedule"], start, end):
+        for due, d in moved(item["schedule"], start, end):
             events.append({
-                "date": d, "profile_id": item["profile_id"], "person": names.get(item["profile_id"], ""),
+                **_moved_note(due, d), "date": d, "profile_id": item["profile_id"], "person": names.get(item["profile_id"], ""),
                 "kind": item["bucket"], "name": item["name"], "amount": _money(-item["amount"]),
                 "account_id": item.get("account_id"), "source": {"type": "line_item", "id": item["id"]},
             })
     for t in transfers:
-        for d in occurrences(t["schedule"], start, end):
-            amount = amounts.get((t["id"], d), t["amount"])
-            base = {"date": d, "kind": "transfer", "source": {"type": "transfer", "id": t["id"]},
+        # One made by hand goes the day it's made; a standing order waits for a working day.
+        for due, d in moved(t["schedule"], start, end, shift=not t.get("by_hand")):
+            amount = amounts.get((t["id"], due), t["amount"])
+            base = {**_moved_note(due, d), "date": d, "kind": "transfer", "source": {"type": "transfer", "id": t["id"]},
                     "auto": t.get("amount_mode", "fixed") != "fixed"}
             events.append({
                 **base, "leg": "transfer_out", "profile_id": t["from_profile_id"],
@@ -140,7 +186,7 @@ def allowance_amounts(transfers, budgets, settings, start, end, household=None, 
             _, payday = _cycle(reset, cycle_start)
             return allowance / max(1, (payday - cycle_start).days)
 
-        for d in occurrences(t["schedule"], start, end):
+        for d in occurrences(t["schedule"], start - timedelta(days=7), end + timedelta(days=7)):
             cycle_start, payday = _cycle(reset, d)
             # Days of this cycle already paid for by the last transfer of the one before.
             left = allowance
@@ -303,12 +349,20 @@ def connection_exceptions(connections, names, today):
     return out
 
 
+def account_label(acc):
+    """Owner and account name, without saying the owner twice
+    ("Household Bills", not "Household Household Bills")."""
+    if acc["name"].lower().startswith(acc["owner"].lower()):
+        return acc["name"]
+    return f"{acc['owner']} {acc['name']}"
+
+
 def missed_exceptions(missed_events, accounts, names):
     acc_by_id = {a["id"]: a for a in accounts}
     out = []
     for e in missed_events:
         acc = acc_by_id.get(e["account_id"])
-        acc_name = f"{acc['owner']} {acc['name']}" if acc else "the account"
+        acc_name = account_label(acc) if acc else "the account"
         if e["kind"] == "transfer":
             kind, action = "Missed transfer", "Make the transfer, or dismiss if it went another way"
         elif e["kind"] == "income":
@@ -320,6 +374,33 @@ def missed_exceptions(missed_events, accounts, names):
             "detail": f"{e['name']} {_gbp(abs(e['amount']))} due {_fmt_day(e['date'])} hasn't shown up in {acc_name}",
             "action": action, "figure": e["amount"], "account_id": e["account_id"],
             "dismiss_key": reconcile.event_key(e),
+            "match": {"key": reconcile.event_key(e), "name": e["name"], "amount": e["amount"],
+                      "date": e["date"].isoformat(), "account_id": e["account_id"]},
+        })
+    return out
+
+
+def card_exceptions(accounts, names, today):
+    """A card runs to the end of its expiry month; flag it from the start of
+    that month so subscriptions paid with it can be moved to the new card."""
+    out = []
+    for a in accounts:
+        if not a.get("card_expiry"):
+            continue
+        year, month = map(int, a["card_expiry"].split("-"))
+        first = date(year, month, 1)
+        last = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1))
+        if today < first:
+            continue
+        card = f"card ending {a['card_last4']}" if a.get("card_last4") else "card"
+        when = f"{first:%m/%y}"
+        expired = today > last
+        out.append({
+            "level": "action" if expired else "check", "type": "Card expired" if expired else "Card expiring",
+            "profile_id": a["profile_id"], "person": names[a["profile_id"]],
+            "detail": f"{account_label(a)} {card} {'expired' if expired else 'expires'} end of {last:%b %Y} ({when})",
+            "action": "Put the new card's last 4 and expiry on the account, and move any subscriptions paid with it",
+            "figure": None, "account_id": a["id"],
         })
     return out
 
@@ -335,7 +416,7 @@ def build_exceptions(profiles, accounts, events, lows, mins, budgets, today, ext
             source = suggest_source(acc, need, accounts, mins)
             when = _fmt_day(low["date"])
             if source:
-                action = f"Move {_gbp(need)} from {source['owner']} {source['name']} before {when}"
+                action = f"Move {_gbp(need)} from {account_label(source)} before {when}"
                 suggestion = {
                     "from_account_id": source["id"], "to_account_id": acc["id"], "amount": need,
                     "date": (today if low["date"] - timedelta(days=1) < today else low["date"] - timedelta(days=1)).isoformat(),
@@ -424,12 +505,13 @@ def plan_context(profiles, settings, income, items, transfers, start, end):
     household = hh.household_budget(profiles, settings, income, items) if house else None
     amounts = allowance_amounts(transfers, budgets, settings, start, end, household, items,
                                 house["id"] if house else None)
-    funded = {i for t in transfers if t.get("amount_mode") == "line_weekly" for i in t.get("line_item_ids", [])}
+    # Lines a top-up or standing order pays for show as that move instead.
+    funded = set(hh.paid_by(items, transfers))
     return budgets, household, amounts, funded
 
 
 def build_overview(profiles, settings, income, items, accounts, today, days, transfers=(),
-                   transactions=(), connections=(), dismissed=()):
+                   transactions=(), connections=(), dismissed=(), manual=None, rules=None, marked=()):
     start = today
     end = today + timedelta(days=days)
     names = {p["id"]: p["name"] for p in profiles}
@@ -443,13 +525,23 @@ def build_overview(profiles, settings, income, items, accounts, today, days, tra
 
     # What should have happened recently, and what actually did.
     past = build_events(profiles, income, items, past_start, today + timedelta(days=1), transfers, amounts, funded)
-    matches = reconcile.match(past, transactions)
-    missed_events = reconcile.missed(past, matches, accounts, today, set(dismissed), transactions)
+    matches = reconcile.match(past, transactions, manual, rules)
+    marked = set(marked)
+    missed_events = reconcile.missed(past, matches, accounts, today, set(dismissed) | marked, transactions)
     missed_keys = {reconcile.event_key(e) for e in missed_events}
 
     events = build_events(profiles, income, items, start, end, transfers, amounts, funded)
     for e in events:
-        e["done"] = e["date"] == today and reconcile.event_key(e) in matches
+        key = reconcile.event_key(e)
+        e["key"] = key
+        # Done by the bank (a matching transaction today) or by hand (marked as
+        # already in the balance while the bank's data is behind).
+        if e["date"] == today and key in matches:
+            e["done"], e["done_by"] = True, "bank"
+        elif key in marked:
+            e["done"], e["done_by"] = True, "hand"
+        else:
+            e["done"], e["done_by"] = False, None
     lows, mins = apply_running_balances(events, accounts)
     # Lowest projected balance, counting today's as the starting point.
     lowest = {a["id"]: {"balance": a["balance"], "date": today.isoformat(), "name": "today"} for a in accounts}
@@ -469,6 +561,8 @@ def build_overview(profiles, settings, income, items, accounts, today, days, tra
         t = matches.get(key)
         if t:
             state = "done"
+        elif key in marked:
+            state = "marked"
         elif key in missed_keys:
             state = "missed"
         elif key in set(dismissed):
@@ -484,7 +578,8 @@ def build_overview(profiles, settings, income, items, accounts, today, days, tra
         })
     recent.sort(key=lambda r: r["date"], reverse=True)
 
-    extra = missed_exceptions(missed_events, accounts, names) + connection_exceptions(connections, names, today)
+    extra = (missed_exceptions(missed_events, accounts, names) + connection_exceptions(connections, names, today)
+             + card_exceptions(all_accounts, names, today))
     checks = budgets
     if household and household["enabled"]:
         # One pot: only the household as a whole can be over-planned, and a
@@ -507,7 +602,8 @@ def build_overview(profiles, settings, income, items, accounts, today, days, tra
     acc_by_id = {a["id"]: a for a in all_accounts}
     next_event = {}
     for e in events:
-        if e["account_id"] is not None and e["account_id"] not in next_event:
+        # Already gone through (seen in the bank or marked) isn't "next".
+        if e["account_id"] is not None and e["account_id"] not in next_event and not e.get("done"):
             next_event[e["account_id"]] = e
 
     people = []
@@ -540,7 +636,7 @@ def build_overview(profiles, settings, income, items, accounts, today, days, tra
 
     for e in events:
         acc = acc_by_id.get(e["account_id"])
-        e["account_name"] = f"{acc['owner']} {acc['name']}" if acc else None
+        e["account_name"] = account_label(acc) if acc else None
         e["date"] = e["date"].isoformat()
 
     return {
@@ -548,6 +644,7 @@ def build_overview(profiles, settings, income, items, accounts, today, days, tra
         "start": start.isoformat(),
         "end": (end - timedelta(days=1)).isoformat(),
         "days": [(start + timedelta(days=i)).isoformat() for i in range(days)],
+        "holidays": holidays_between(start, end),
         "people": people,
         "totals": {
             "balance": _money(sum(a["balance"] for a in accounts)),

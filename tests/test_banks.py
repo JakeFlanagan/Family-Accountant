@@ -491,3 +491,52 @@ def test_overview_reports_missed_and_done(client, people):
     assert client.post("/api/dismissals", json={"key": missed["dismiss_key"]}).status_code == 204
     ov = client.get("/api/overview").get_json()
     assert not any(x["type"] == "Missed payment" for x in ov["exceptions"])
+
+
+def test_hand_match_and_remembered_rule(client, people):
+    sam = people[0]
+    bills = client.post(f"/api/profiles/{sam}/accounts", json={"name": "Bills", "role": "bills", "balance": 100}).get_json()
+    old = client.post(f"/api/profiles/{sam}/accounts", json={"name": "Old", "role": "other", "balance": 100}).get_json()
+    due = TODAY - timedelta(days=6)
+    client.post(f"/api/profiles/{sam}/line_items", json={"bucket": "needs", "name": "Council Tax", "amount": 140,
+                "schedule": {"type": "monthday", "day": due.day}, "account_id": bills["id"]})
+    # The bill went out of the old account, under the council's name.
+    client.post(f"/api/accounts/{old['id']}/statement/import",
+                json={"text": f"Date,Description,Amount\n{due:%d/%m/%Y},DD EXAMPLE CITY COUNCIL 77812,-140.00\n"})
+    client.post(f"/api/accounts/{bills['id']}/statement/import",
+                json={"text": f"Date,Description,Amount\n{TODAY:%d/%m/%Y},COFFEE,-3.00\n"})
+
+    ov = client.get("/api/overview").get_json()
+    missed = next(x for x in ov["exceptions"] if x["type"] == "Missed payment")
+    assert missed["match"]["account_id"] == bills["id"]
+    tx = client.get(f"/api/transactions?accounts={old['id']}&from={due - timedelta(days=3)}&to={TODAY}").get_json()
+    tid = tx["months"][0]["transactions"][0]["id"]
+
+    assert client.post("/api/matches", json={"key": "nope", "transaction_ids": [tid]}).status_code == 400
+    assert client.post("/api/matches", json={"key": missed["match"]["key"], "transaction_ids": [999999]}).status_code == 404
+    assert client.post("/api/matches", json={"key": missed["match"]["key"], "transaction_ids": [tid]}).status_code == 204
+
+    ov = client.get("/api/overview").get_json()
+    assert not any(x["type"] == "Missed payment" for x in ov["exceptions"])
+    assert {r["name"]: r["state"] for r in ov["recent"]}["Council Tax"] == "done"
+
+
+def test_rule_matches_other_account_by_description():
+    e = {"date": date(2026, 12, 25), "amount": -140.0, "account_id": 1, "name": "Council Tax",
+         "source": {"type": "line_item", "id": 2}, "leg": None}
+    txns = [
+        {"id": 1, "account_id": 5, "date": "2026-12-24", "amount": -140.0, "description": "DD EXAMPLE CITY COUNCIL 99812"},
+        {"id": 2, "account_id": 5, "date": "2026-12-25", "amount": -140.0, "description": "TESCO STORES"},
+    ]
+    assert reconcile.match([e], txns) == {}
+    rules = {("line_item", 2, ""): [{"account_id": 5,
+                                     "pattern": " ".join(reconcile.pattern_words("DD EXAMPLE CITY COUNCIL 77812"))}]}
+    got = reconcile.match([e], txns, rules=rules)
+    assert got[reconcile.event_key(e)]["id"] == 1
+    assert reconcile.pattern_words("Card 12, Example Ag* Example Ag") == ["example"]
+
+
+def test_account_label_does_not_repeat_owner():
+    from backend.overview import account_label
+    assert account_label({"owner": "Household", "name": "Household Bills"}) == "Household Bills"
+    assert account_label({"owner": "Sam", "name": "Bills"}) == "Sam Bills"

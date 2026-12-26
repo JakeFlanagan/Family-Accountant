@@ -16,14 +16,15 @@ const authView = document.getElementById("auth-view");
 const appView = document.getElementById("app-view");
 
 function currentView() {
-  const hash = location.hash.replace("#", "");
+  const hash = location.hash.replace("#", "").split("?")[0];
   return VIEWS.includes(hash) ? hash : "overview";
 }
 
 function setKicker() {
   const d = new Date();
   const stamp = d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).toUpperCase();
-  document.getElementById("masthead-kicker").textContent = `FA / AS AT ${stamp} / ${currentView().toUpperCase()}`;
+  const name = currentView() === "overview" ? "NOW" : currentView().toUpperCase();
+  document.getElementById("masthead-kicker").textContent = `FA / AS AT ${stamp} / ${name}`;
 }
 
 async function render() {

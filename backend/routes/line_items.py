@@ -5,6 +5,9 @@ from flask import Blueprint, jsonify, request
 from backend.db import get_connection
 from backend.routes.accounts import parse_account_id
 from backend import schedule as sched_mod
+from backend.overview import next_moving
+from backend import household as hh
+from backend.routes.transfers import fetch_transfers, serialize as serialize_transfer
 
 line_items_bp = Blueprint("line_items", __name__)
 
@@ -15,20 +18,36 @@ _COLUMNS = (
 _DEFAULT_SCHEDULE = {"type": "none"}
 
 
-def _serialize(row):
-    sched = sched_mod.schedule_from_row(row)
+def serialize_item(item, today=None):
+    """One bill line for the browser. item has its schedule (and, once
+    cover_lines has run, its paid_by list and any amount set by a standing
+    order)."""
+    sched = item["schedule"]
     if sched["type"] == "none":
         next_date = None
     else:
-        next_date = sched_mod.next_occurrence(sched, date.today(), inclusive=True).isoformat()
+        # A one-off that has already happened has no next date.
+        nxt = next_moving(sched, today or date.today())
+        next_date = nxt.isoformat() if nxt else None
     return {
-        "id": row["id"], "bucket": row["bucket"], "name": row["name"], "amount": row["amount"],
-        "status": row["status"], "schedule": sched, "next_date": next_date,
-        "show_on_board": bool(row["show_on_board"]),
-        "account_id": row["account_id"],
-        "essential": bool(row["essential"]),
-        "profile_id": row["profile_id"],
+        "id": item["id"], "bucket": item["bucket"], "name": item["name"], "amount": item["amount"],
+        "status": item["status"], "schedule": sched, "next_date": next_date,
+        "show_on_board": bool(item.get("show_on_board")),
+        "account_id": item["account_id"],
+        "essential": bool(item["essential"]),
+        "profile_id": item["profile_id"],
+        "paid_by": item.get("paid_by", []),
+        "from_transfer": bool(item.get("from_transfer")),
     }
+
+
+def _load(conn, where, params):
+    """Bill lines as every page sees them: a line paid by a standing order
+    carries the order's figure."""
+    rows = conn.execute(f"SELECT {_COLUMNS} FROM line_items WHERE {where}", params).fetchall()
+    items = [{**dict(r), "schedule": sched_mod.schedule_from_row(r)} for r in rows]
+    transfers = [serialize_transfer(t) for t in fetch_transfers(conn)]
+    return [serialize_item(i) for i in hh.cover_lines(items, transfers)]
 
 
 def _resolve_schedule_and_board(data):
@@ -63,11 +82,9 @@ def _sort_key(item):
 @line_items_bp.route("/api/profiles/<int:profile_id>/line_items", methods=["GET"])
 def list_line_items(profile_id):
     conn = get_connection()
-    rows = conn.execute(
-        f"SELECT {_COLUMNS} FROM line_items WHERE profile_id = ? ORDER BY bucket, id", (profile_id,)
-    ).fetchall()
+    items = _load(conn, "profile_id = ? ORDER BY bucket, id", (profile_id,))
     conn.close()
-    return jsonify(sorted((_serialize(row) for row in rows), key=_sort_key))
+    return jsonify(sorted(items, key=_sort_key))
 
 
 @line_items_bp.route("/api/profiles/<int:profile_id>/line_items", methods=["POST"])
@@ -94,9 +111,9 @@ def create_line_item(profile_id):
     )
     conn.commit()
     new_id = cursor.lastrowid
-    row = conn.execute(f"SELECT {_COLUMNS} FROM line_items WHERE id = ?", (new_id,)).fetchone()
+    item = _load(conn, "id = ?", (new_id,))[0]
     conn.close()
-    return jsonify(_serialize(row)), 201
+    return jsonify(item), 201
 
 
 @line_items_bp.route("/api/profiles/<int:profile_id>/line_items/<int:item_id>", methods=["PUT"])
@@ -128,9 +145,11 @@ def update_line_item(profile_id, item_id):
             conn.execute("UPDATE line_items SET profile_id = ? WHERE id = ? AND profile_id = ?",
                          (new_owner, item_id, profile_id))
     conn.commit()
-    row = conn.execute(f"SELECT {_COLUMNS} FROM line_items WHERE id = ?", (item_id,)).fetchone()
+    found = _load(conn, "id = ?", (item_id,))
     conn.close()
-    return jsonify(_serialize(row))
+    if not found:
+        return jsonify({"error": "line not found"}), 404
+    return jsonify(found[0])
 
 
 @line_items_bp.route("/api/profiles/<int:profile_id>/line_items/<int:item_id>", methods=["DELETE"])

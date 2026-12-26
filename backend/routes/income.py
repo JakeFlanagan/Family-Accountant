@@ -5,6 +5,7 @@ from flask import Blueprint, jsonify, request
 from backend.db import get_connection
 from backend.routes.accounts import parse_account_id
 from backend import schedule as sched_mod
+from backend.overview import next_moving
 
 income_bp = Blueprint("income", __name__)
 
@@ -13,10 +14,10 @@ _COLUMNS = "id, name, amount, schedule_type, schedule_day, weekday, week_ordinal
 
 def _serialize(row):
     sched = sched_mod.schedule_from_row(row)
-    next_date = sched_mod.next_occurrence(sched, date.today(), inclusive=True)
+    next_date = next_moving(sched, date.today(), early=True)
     return {
         "id": row["id"], "name": row["name"], "amount": row["amount"],
-        "schedule": sched, "next_date": next_date.isoformat(),
+        "schedule": sched, "next_date": next_date.isoformat() if next_date else None,
         "account_id": row["account_id"],
     }
 

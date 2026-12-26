@@ -12,6 +12,11 @@ export async function renderSettings(container, { onSignOut }) {
   const profiles = await api.getProfiles();
   let pid = getFocusPerson();
   if (!profiles.some((p) => p.id === pid)) pid = profiles[0].id;
+  // With shares set, there's one household budget: one cycle and one split,
+  // so per-person cycles are hidden rather than left to drift.
+  const house = profiles.find((p) => p.kind === "household");
+  const householdMode = !!house && profiles.some((p) => p.kind !== "household" && p.wants_share > 0);
+  if (householdMode) pid = house.id;
   const person = profiles.find((p) => p.id === pid);
   const settings = await api.getSettings(pid);
 
@@ -45,9 +50,10 @@ export async function renderSettings(container, { onSignOut }) {
 
     <section class="section">
       ${sectionHead(2, "Cycle and split")}
+      ${householdMode ? '<p class="section-note">One cycle and one split for the whole household. Each person\'s money is their share of the Wants, set above.</p>' : `
       <div class="person-tabs" role="group" aria-label="Person">
         ${profiles.map((p) => `<button type="button" data-person="${p.id}" aria-pressed="${p.id === pid}">${escapeHtml(p.name)}</button>`).join("")}
-      </div>
+      </div>`}
       <div class="two-col">
         <form class="panel" id="st-cycle">
           <h3>Budget cycle, ${escapeHtml(person.name)}</h3>

@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import { escapeHtml, getFocusPerson, setFocusPerson } from "./state.js";
-import { money, pct, sectionHead, shortDate } from "./format.js";
+import { money, pct, sectionHead, shortDate, accountLabel } from "./format.js";
 import { describeSchedule } from "./schedule.js";
 import { openIncomeModal, openLineItemModal, openPotModal, openTransferModal } from "./editors.js";
 import { renderHouseholdBudget } from "./household-budget.js";
@@ -9,6 +9,12 @@ const BUCKETS = ["needs", "wants", "savings"];
 
 export async function renderBudget(container) {
   const [profiles, accounts] = await Promise.all([api.getProfiles(), api.getAccounts()]);
+  // One budget for the household: people are shares of it, not budgets of their own.
+  const house = profiles.find((p) => p.kind === "household");
+  if (house) {
+    await renderHouseholdBudget(container, { profiles, accounts, pid: house.id, tabs: "" });
+    return;
+  }
   let pid = getFocusPerson();
   if (!profiles.some((p) => p.id === pid)) pid = profiles[0].id;
   const person = profiles.find((p) => p.id === pid);
@@ -34,7 +40,7 @@ export async function renderBudget(container) {
   ]);
   const transfers = allTransfers.filter((t) => t.from_profile_id === pid || t.to_profile_id === pid);
   const labels = { needs: settings.needs_label, wants: settings.wants_label, savings: settings.savings_label };
-  const accName = new Map(accounts.map((a) => [a.id, `${a.owner} ${a.name}`]));
+  const accName = new Map(accounts.map((a) => [a.id, accountLabel(a.owner, a.name)]));
   const accCell = (id) => (id ? escapeHtml(accName.get(id) || "") : '<span class="amber">none</span>');
 
   container.innerHTML = `

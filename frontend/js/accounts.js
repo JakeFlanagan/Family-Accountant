@@ -1,7 +1,7 @@
 import * as api from "./api.js";
 import { escapeHtml, notifyChange } from "./state.js";
-import { money, sectionHead, ROLE_LABELS, daysBetween, shortDate, todayIso } from "./format.js";
-import { openAccountModal, openBalanceModal } from "./editors.js";
+import { money, sectionHead, ROLE_LABELS, daysBetween, shortDate, todayIso, accountLabel } from "./format.js";
+import { openAccountModal, openBalanceModal, openDetailsModal } from "./editors.js";
 import { openConnectModal, openLinkModal, openImportModal, openTransactionsModal, statusPill } from "./banks.js";
 
 const STALE_DAYS = 7;
@@ -32,7 +32,8 @@ export async function renderAccounts(container) {
 
   const sourceCell = (a) => {
     const c = a.connection_id ? connById.get(a.connection_id) : null;
-    if (c) return `${escapeHtml(c.label)} ${c.status === "active" ? "" : statusPill(c.status)}`;
+    const typed = a.balance_source === "override" ? ` <span class="pill warn" title="Bank said £${money(a.bank_balance)}">your figure</span>` : "";
+    if (c) return `${escapeHtml(c.label)} ${c.status === "active" ? "" : statusPill(c.status)}${typed}`;
     return SOURCE[a.balance_source] || "Typed in";
   };
 
@@ -66,9 +67,10 @@ export async function renderAccounts(container) {
                   <td title="${a.balance_updated ? shortDate(a.balance_updated) : ""}">${ageText(a.balance_updated, today)}</td>
                   <td class="mono tiny" title="${a.txn_through ? `Last synced or imported ${shortDate(a.txn_through)}` : ""}">${a.data_through ? shortDate(a.data_through) : '<span class="muted">none</span>'}</td>
                   <td style="white-space:nowrap">
-                    ${a.connection_id ? "" : `<button type="button" class="btn btn-small" data-balance="${a.id}">Balance</button>`}
+                    <button type="button" class="btn btn-small" data-balance="${a.id}">Balance</button>
                     <button type="button" class="btn btn-small" data-import="${a.id}">Import</button>
                     <button type="button" class="btn btn-small" data-txns="${a.id}">Transactions</button>`}
+                    <button type="button" class="btn btn-small" data-details="${a.id}">Details</button>
                     <button type="button" class="btn btn-small" data-edit="${a.id}">Edit</button>
                   </td>
                 </tr>`
@@ -93,7 +95,7 @@ export async function renderAccounts(container) {
           <button type="button" class="btn btn-primary" id="cn-add">Connect a bank</button>
         </div>`
       )}
-      <p class="section-note">Each connection is one login at one bank: yours and Alex's are separate. Open Banking consent lasts about 90 days; renewing takes a minute in the bank's app. Banks sync every six hours in the background.</p>
+      <p class="section-note">Each connection is one login at one bank: yours and Alex's are separate. Open Banking consent lasts about 90 days; renewing takes a minute in the bank's app. BankSync never needs renewing: add a new account at BankSync, then press Link here to pick it up. Banks sync every six hours in the background.</p>
       <div id="cn-feedback"></div>
       ${
         connections.length
@@ -110,12 +112,12 @@ export async function renderAccounts(container) {
                 <td>${statusPill(c.status)}</td>
                 <td class="mono tiny ${days != null && days <= 14 ? "amber" : ""}">${until ? `${shortDate(until)} (${days}d)` : "no expiry"}</td>
                 <td class="mono tiny">${c.last_sync ? escapeHtml(c.last_sync.slice(0, 16).replace("T", " ")) : "never"}</td>
-                <td class="tiny">${c.linked.length ? c.linked.map((a) => `${escapeHtml(a.owner)} ${escapeHtml(a.name)}`).join("<br>") : '<span class="amber">nothing linked</span>'}</td>
+                <td class="tiny">${c.linked.length ? c.linked.map((a) => escapeHtml(accountLabel(a.owner, a.name))).join("<br>") : '<span class="amber">nothing linked</span>'}</td>
                 <td style="white-space:nowrap">
                   ${c.status === "awaiting_approval" ? `<button type="button" class="btn btn-small" data-check="${c.id}">Check access</button>` : ""}
                   ${c.status === "active" || c.status === "error" ? `<button type="button" class="btn btn-small" data-sync="${c.id}">Sync</button>` : ""}
                   <button type="button" class="btn btn-small" data-link="${c.id}">Link</button>
-                  ${c.provider !== "starling" ? `<button type="button" class="btn btn-small" data-renew="${c.id}">Renew</button>` : ""}
+                  ${c.provider !== "starling" && c.provider !== "simplefin" ? `<button type="button" class="btn btn-small" data-renew="${c.id}">Renew</button>` : ""}
                   <button type="button" class="btn btn-small btn-danger" data-remove="${c.id}">Remove</button>
                 </td>
               </tr>`;
@@ -145,6 +147,7 @@ export async function renderAccounts(container) {
   container.querySelector("#acc-add").addEventListener("click", () => openAccountModal({ profiles, profileId: profiles[0].id }));
   on("[data-add-for]", (b) => openAccountModal({ profiles, profileId: parseInt(b.dataset.addFor, 10) }));
   on("[data-balance]", (b) => openBalanceModal(byId.get(parseInt(b.dataset.balance, 10))));
+  on("[data-details]", (b) => openDetailsModal(byId.get(parseInt(b.dataset.details, 10)), profiles));
   on("[data-edit]", (b) => openAccountModal({ profiles, existing: byId.get(parseInt(b.dataset.edit, 10)) }));
   on("[data-import]", (b) => openImportModal(byId.get(parseInt(b.dataset.import, 10))));
   on("[data-txns]", (b) => openTransactionsModal(byId.get(parseInt(b.dataset.txns, 10))));
@@ -159,7 +162,11 @@ export async function renderAccounts(container) {
     })
   );
   on("[data-check]", (b) => run(b, () => api.refreshRemoteAccounts(parseInt(b.dataset.check, 10)).then((c) => openLinkModal(c.id))));
-  on("[data-link]", (b) => openLinkModal(parseInt(b.dataset.link, 10)));
+  // Re-read what the bank shares first, so an account just added there
+  // (e.g. a new savings account in BankSync) is there to link.
+  on("[data-link]", (b) =>
+    run(b, () => api.refreshRemoteAccounts(parseInt(b.dataset.link, 10)).then((c) => openLinkModal(c.id)))
+  );
   on("[data-renew]", (b) =>
     run(b, async () => {
       const r = await api.renewConnection(parseInt(b.dataset.renew, 10), {});

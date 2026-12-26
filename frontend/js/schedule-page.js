@@ -1,10 +1,10 @@
 import * as api from "./api.js";
 import { escapeHtml, notifyChange } from "./state.js";
-import { money, sectionHead, shortDate, longDate } from "./format.js";
+import { money, sectionHead, shortDate, longDate, accountLabel } from "./format.js";
 import { describeSchedule } from "./schedule.js";
 import { renderTimeline } from "./timeline.js";
 import { flattenAccounts } from "./overview.js";
-import { openEventEditor, openIncomeModal, openLineItemModal, openTransferModal } from "./editors.js";
+import { openEventEditor, openIncomeModal, openLineItemModal, openTransferModal, openPaymentModal } from "./editors.js";
 
 const RANGES = [14, 31, 62];
 const STATE = {
@@ -12,43 +12,35 @@ const STATE = {
   missed: '<span class="pill bad">Missed</span>',
   pending: '<span class="pill warn">Not yet</span>',
   dismissed: '<span class="pill">Dismissed</span>',
+  marked: '<span class="pill ok">Marked done</span>',
   "no data": '<span class="pill">No data</span>',
 };
 let range = 31;
 
 export async function renderSchedulePage(container) {
-  const ov = await api.getOverview(range);
+  const st = await api.householdState(range, 12);
+  const ov = st.overview;
+  const hb = st.household;
+  const labels = hb.labels;
   const profiles = ov.people.map(({ id, name, kind }) => ({ id, name, kind }));
   const accounts = flattenAccounts(ov);
-  const accName = new Map(accounts.map((a) => [a.id, `${a.owner} ${a.name}`]));
-
-  const perPerson = await Promise.all(
-    profiles.map(async (p) => {
-      const [income, items, settings] = await Promise.all([api.getIncome(p.id), api.getLineItems(p.id), api.getSettings(p.id)]);
-      return { profile: p, income, items, settings };
-    })
-  );
-
-  const transfers = await api.getTransfers();
+  const accName = new Map(accounts.map((a) => [a.id, accountLabel(a.owner, a.name)]));
+  const transfers = st.transfers;
   const nameOf = new Map(profiles.map((p) => [p.id, p]));
 
-  // A worked-out transfer shows its next amount from the plan.
-  const nextAuto = new Map();
-  for (const e of ov.events) {
-    if (e.auto && e.leg === "transfer_out" && !nextAuto.has(e.source.id)) nextAuto.set(e.source.id, -e.amount);
-  }
   const transferAmount = (t) =>
     t.amount_mode !== "fixed"
-      ? `<span class="muted tiny">${t.amount_mode === "wants_weekly" ? "from Wants" : "bill lines"}</span> ${nextAuto.has(t.id) ? money(nextAuto.get(t.id)) : "auto"}`
+      ? `<span class="muted tiny">${t.amount_mode === "wants_weekly" ? "from Wants" : "bill lines"}</span> ${t.next_amount != null ? money(t.next_amount) : "auto"}`
       : money(t.amount);
   const rows = [];
-  transfers.forEach((x) => rows.push({ profile: nameOf.get(x.from_profile_id), kind: "transfer", label: "Transfer", x }));
-  perPerson.forEach(({ profile, income, items, settings }) => {
-    income.forEach((x) => rows.push({ profile, kind: "income", label: "Income", x }));
-    items
-      .filter((x) => x.bucket !== "savings")
-      .forEach((x) => rows.push({ profile, kind: x.bucket, label: x.bucket === "needs" ? settings.needs_label : settings.wants_label, x, settings }));
-  });
+  // Finished one-offs are hidden, as on the Budget page.
+  const live = (x) => x.next_date || x.schedule.type !== "once";
+  transfers.filter(live).forEach((x) => rows.push({ profile: nameOf.get(x.from_profile_id), kind: "transfer", label: "Transfer", x }));
+  hb.income_lines.filter(live).forEach((x) => rows.push({ profile: nameOf.get(x.profile_id), kind: "income", label: "Income", x }));
+  // A line paid by a transfer shows once, as that transfer.
+  hb.lines
+    .filter((x) => x.bucket !== "savings" && !x.paid_by.length && live(x))
+    .forEach((x) => rows.push({ profile: nameOf.get(x.profile_id), kind: x.bucket, label: labels[x.bucket], x }));
   rows.sort((a, b) => {
     const da = a.x.next_date || "9999";
     const db = b.x.next_date || "9999";
@@ -84,7 +76,7 @@ export async function renderSchedulePage(container) {
             <td class="mono">${shortDate(r.date)}</td><td>${escapeHtml(r.person)}</td><td>${escapeHtml(r.name)}</td>
             <td class="num">${money(r.amount, { sign: true })}</td>
             <td class="tiny">${r.actual ? `${shortDate(r.actual.date)} · ${money(r.actual.amount, { sign: true })} · ${escapeHtml(r.actual.description)}` : ""}</td>
-            <td>${STATE[r.state]}${r.state === "missed" ? ` <button type="button" class="btn btn-small" data-dismiss="${i}">Dismiss</button>` : ""}</td>
+            <td>${STATE[r.state]}${r.state === "missed" ? ` <button type="button" class="btn btn-small" data-dismiss="${i}">Dismiss</button>` : ""}${r.state === "pending" || r.state === "missed" || r.state === "no data" ? ` <button type="button" class="btn btn-small" data-markdone="${i}">Went through</button>` : ""}${r.state === "marked" ? ` <button type="button" class="btn btn-small" data-unmark="${i}">Undo</button>` : ""}</td>
           </tr>`
           )
           .join("")}</tbody></table></div>`
@@ -132,12 +124,24 @@ export async function renderSchedulePage(container) {
     </section>`;
 
   renderTimeline(container.querySelector("#sp-timeline"), ov, {
-    onEventClick: (e) => openEventEditor(e, profiles, accounts),
+    onEventClick: (e) => openPaymentModal(e, profiles, accounts),
   });
 
   container.querySelectorAll("[data-dismiss]").forEach((b) =>
     b.addEventListener("click", async () => {
       await api.dismiss(ov.recent[parseInt(b.dataset.dismiss, 10)].key);
+      notifyChange();
+    })
+  );
+  container.querySelectorAll("[data-markdone]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await api.markDone(ov.recent[parseInt(b.dataset.markdone, 10)].key);
+      notifyChange();
+    })
+  );
+  container.querySelectorAll("[data-unmark]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await api.unmarkDone(ov.recent[parseInt(b.dataset.unmark, 10)].key);
       notifyChange();
     })
   );
@@ -156,8 +160,6 @@ export async function renderSchedulePage(container) {
       } else if (r.kind === "income") {
         openIncomeModal({ profiles, accounts, profileId: r.profile.id, existing: r.x });
       } else {
-        const s = r.settings;
-        const labels = { needs: s.needs_label, wants: s.wants_label, savings: s.savings_label };
         openLineItemModal({ profiles, accounts, profileId: r.profile.id, bucket: r.x.bucket, labels, existing: r.x });
       }
     })
@@ -167,10 +169,10 @@ export async function renderSchedulePage(container) {
     openIncomeModal({ profiles, accounts, profileId: firstPerson, choosePerson: true })
   );
   container.querySelector("#sp-add-bill").addEventListener("click", () =>
-    openLineItemModal({ profiles, accounts, profileId: firstPerson, bucket: "needs", choosePerson: true })
+    openLineItemModal({ profiles, accounts, profileId: firstPerson, bucket: "needs", labels, choosePerson: true })
   );
   container.querySelector("#sp-add-transfer").addEventListener("click", () => openTransferModal({ profiles, accounts }));
   container.querySelector("#sp-add-spend").addEventListener("click", () =>
-    openLineItemModal({ profiles, accounts, profileId: firstPerson, bucket: "wants", choosePerson: true })
+    openLineItemModal({ profiles, accounts, profileId: firstPerson, bucket: "wants", labels, choosePerson: true })
   );
 }

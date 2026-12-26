@@ -222,8 +222,28 @@ a:hover { color: #123663; }
 .lane.head > div.weekend { background: var(--weekend); }
 .lane.head > div.today { background: var(--today); font-weight: 600; }
 .lane > div.lane-name { font-weight: 600; background: var(--band-soft); font-family: var(--sans); }
+.lane-owner { display: block; font-weight: 400; font-size: 11px; color: var(--grey); }
 .lane.head > div.lane-name { text-transform: uppercase; font-size: 11.5px; }
 .lane > div.today { background: var(--today-soft); }
+/* Bank holidays: a hatched column and a ribbon in the day header. */
+.lane > div.holiday { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--weekend) 6px 7px); }
+.lane.head > div.holiday { background: var(--weekend); }
+.ribbon {
+  display: block;
+  margin-top: 3px;
+  padding: 1px 4px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--sheet);
+  background: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ribbon.inline { display: inline-block; margin-top: 4px; }
+.ev .moved { font-family: var(--mono); font-size: 10.5px; color: var(--grey); }
 .lane > div.month-start { border-left: 2px solid var(--ink); }
 
 .ev {
@@ -342,6 +362,7 @@ input:focus, select:focus, .btn:focus-visible, .mainnav a:focus-visible, .ev:foc
 input.num-input { font-family: var(--mono); text-align: right; }
 .form-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; padding-top: 4px; }
 .form-actions .spacer { flex: 1; }
+.form-sub { margin: 8px 0 0; padding-top: 12px; border-top: 1px solid var(--rule-soft); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
 
 .panel { background: var(--sheet); border: 1px solid var(--rule); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .panel h3 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; }
@@ -435,3 +456,8 @@ input.num-input { font-family: var(--mono); text-align: right; }
 .tip i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; }
 .tip .mono { font-family: var(--mono); }
 tr.muted td { color: var(--faint); }
+.ev.done.hand { border-left-style: dashed; }
+.card.clickable { cursor: pointer; }
+.card.clickable:hover { background: #fafaf6; }
+.bk tr.clickable { cursor: pointer; }
+.bk tr.clickable:hover td { background: #fafaf6; }

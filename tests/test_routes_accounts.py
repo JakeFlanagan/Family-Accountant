@@ -81,3 +81,19 @@ def test_deleting_profile_removes_its_accounts(client):
     _create(client, pid)
     client.delete(f"/api/profiles/{pid}")
     assert client.get("/api/accounts").get_json() == []
+
+
+def test_account_details_saved_and_checked(client):
+    pid = _profile_id(client)
+    acc = client.post(f"/api/profiles/{pid}/accounts", json={
+        "name": "Bills", "role": "bills", "balance": 0, "holder": "Sam Example",
+        "sort_code": "12 34 56", "account_number": "1234 5678", "card_last4": "4321", "card_expiry": "1/27",
+    }).get_json()
+    assert (acc["sort_code"], acc["account_number"], acc["card_last4"], acc["card_expiry"]) == (
+        "12-34-56", "12345678", "4321", "2027-01")
+    url = f"/api/accounts/{acc['id']}"
+    assert client.put(url, json={"card_last4": "4111111111111111"}).status_code == 400
+    assert client.put(url, json={"sort_code": "12345"}).status_code == 400
+    assert client.put(url, json={"card_expiry": "13/27"}).status_code == 400
+    assert client.put(url, json={"card_expiry": ""}).get_json()["card_expiry"] == ""
+    assert client.put(url, json={"name": "Bills 2"}).get_json()["sort_code"] == "12-34-56"

@@ -96,3 +96,22 @@ def test_bill_can_move_to_another_person_and_be_essential(client):
                              "schedule": {"type": "monthday", "day": 3}, "profile_id": house["id"]}).get_json()
     assert moved["profile_id"] == house["id"] and moved["essential"] is True
     assert client.get(f"/api/profiles/{house['id']}/line_items").get_json()[0]["name"] == "Rent"
+
+
+def test_shared_wants_come_off_the_top():
+    profiles = [{"id": 1, "name": "Alex", "kind": "person", "wants_share": 0.5},
+                {"id": 2, "name": "Sam", "kind": "person", "wants_share": 0.5},
+                {"id": 3, "name": "Household", "kind": "household", "wants_share": 0}]
+    settings = {i: _settings() for i in (1, 2, 3)}
+    income = [{"amount": 1000, "schedule": MONTHLY(3)}]
+    items = [
+        {"id": 1, "profile_id": 3, "bucket": "wants", "amount": 7.99, "schedule": MONTHLY(5)},
+        {"id": 2, "profile_id": 3, "bucket": "wants", "amount": 11.99, "schedule": MONTHLY(28)},
+        {"id": 3, "profile_id": 2, "bucket": "wants", "amount": 18.00, "schedule": MONTHLY(23)},
+    ]
+    hb = hh.household_budget(profiles, settings, income, items)
+    assert hb["shared_wants"] == 19.98 and hb["wants_pool"] == 280.02
+    sam = next(p for p in hb["people"] if p["id"] == 2)
+    alex = next(p for p in hb["people"] if p["id"] == 1)
+    assert alex["wants_allowance"] == 140.01 and alex["card"] == 140.01
+    assert sam["card"] == 122.01

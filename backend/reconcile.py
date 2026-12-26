@@ -7,7 +7,11 @@ payments on the same day (a subscription plus an add-on), so a few
 transactions that all carry the bill's name and add up to it also count.
 
 An item is missed when its account has transactions reaching past the planned
-date plus a grace period and nothing matched. "Reaching" means the newest
+date plus a grace period and nothing matched.
+
+Hand matches win over everything. A hand match can also leave a rule behind:
+the item may be paid from another account, by a transaction whose
+description carries the same words, and those count from then on. "Reaching" means the newest
 transaction actually held, not the last sync: aggregators can sync today and
 still only have a bank's data up to last week.
 """
@@ -28,32 +32,93 @@ def event_key(e):
     return f"{e['source']['type']}:{e['source']['id']}:{e.get('leg') or ''}:{d}"
 
 
+# Words that turn up in bank descriptions whatever the payee.
+NOISE_WORDS = {
+    "card", "payment", "payments", "direct", "debit", "faster", "standing", "order", "bank", "transfer",
+    "from", "the", "and", "ltd", "limited", "ref", "reference", "bgc", "bacs", "fpi", "fpo", "pos",
+    "contactless", "online", "giro", "credit", "ddr", "via", "for",
+}
+
+
+def rule_key(e):
+    return (e["source"]["type"], e["source"]["id"], e.get("leg") or "")
+
+
+def parse_event_key(key):
+    """(source_type, source_id, leg) from an event key, or None."""
+    parts = (key or "").split(":")
+    if len(parts) != 4 or parts[0] not in ("income", "line_item", "transfer"):
+        return None
+    try:
+        return parts[0], int(parts[1]), parts[2]
+    except ValueError:
+        return None
+
+
+def pattern_words(description):
+    """The words of a description that name the payee: no reference numbers
+    or banking boilerplate."""
+    return sorted(w for w in _words(description) if w not in NOISE_WORDS and not any(c.isdigit() for c in w))
+
+
+def _combined(parts):
+    if len(parts) == 1:
+        return parts[0]
+    return {
+        "id": tuple(t["id"] for t in parts), "account_id": parts[0]["account_id"], "date": parts[0]["date"],
+        "amount": round(sum(t["amount"] for t in parts), 2),
+        "description": " + ".join(t.get("description") or "" for t in parts), "parts": list(parts),
+    }
+
+
 def _close(planned, actual):
     if (planned >= 0) != (actual >= 0):
         return False
     return abs(actual - planned) <= max(0.01, AMOUNT_TOLERANCE * abs(planned))
 
 
-def match(events, transactions):
+def match(events, transactions, manual=None, rules=None):
     """Greedy one-to-one matching. Returns {event_key: transaction}.
 
     events: dicts with date (date), amount, account_id, source, leg.
     transactions: dicts with id, account_id, date (date or iso), amount.
+    manual: {event_key: [transaction ids]} matched by hand.
+    rules: {(source_type, source_id, leg): [{"account_id", "pattern"}]}.
     """
-    by_account = {}
+    manual = manual or {}
+    rules = rules or {}
+    by_account, by_id = {}, {}
     for t in transactions:
         t = dict(t)
         if isinstance(t["date"], str):
             t["date"] = date.fromisoformat(t["date"])
         by_account.setdefault(t["account_id"], []).append(t)
+        by_id[t["id"]] = t
 
     used = set()
     out = {}
+    for e in events:
+        ids = manual.get(event_key(e))
+        if ids and all(i in by_id and i not in used for i in ids):
+            used.update(ids)
+            out[event_key(e)] = _combined([by_id[i] for i in ids])
+
+    def candidates(e):
+        pool = list(by_account.get(e.get("account_id"), [])) if e.get("account_id") is not None else []
+        seen = {t["id"] for t in pool}
+        for r in rules.get(rule_key(e), ()):
+            words = set(r["pattern"].split())
+            for t in by_account.get(r["account_id"], []):
+                if t["id"] not in seen and words <= _words(t.get("description")):
+                    seen.add(t["id"])
+                    pool.append(t)
+        return pool
+
     for e in sorted(events, key=lambda e: (e["date"], -abs(e["amount"]))):
-        if e.get("account_id") is None:
+        if event_key(e) in out or (e.get("account_id") is None and rule_key(e) not in rules):
             continue
         best, best_score = None, None
-        for t in by_account.get(e["account_id"], []):
+        for t in candidates(e):
             if t["id"] in used or abs((t["date"] - e["date"]).days) > DATE_SLACK_DAYS:
                 continue
             if not _close(e["amount"], t["amount"]):

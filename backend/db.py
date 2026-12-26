@@ -163,6 +163,9 @@ def _migrate(conn):
     # Transfers can work out their own amount (e.g. weekly spending money).
     if "amount_mode" not in _column_names(conn, "transfers"):
         conn.execute("ALTER TABLE transfers ADD COLUMN amount_mode TEXT NOT NULL DEFAULT 'fixed'")
+    # A transfer made by hand lands the day it's made, weekends included.
+    if "by_hand" not in _column_names(conn, "transfers"):
+        conn.execute("ALTER TABLE transfers ADD COLUMN by_hand INTEGER NOT NULL DEFAULT 0")
     # Household budget: a top-up can fund named bill lines (food, fuel).
     if "line_item_ids" not in _column_names(conn, "transfers"):
         conn.execute("ALTER TABLE transfers ADD COLUMN line_item_ids TEXT NOT NULL DEFAULT '[]'")
@@ -172,6 +175,21 @@ def _migrate(conn):
     # Bills that must be paid whatever happens.
     if "essential" not in _column_names(conn, "line_items"):
         conn.execute("ALTER TABLE line_items ADD COLUMN essential INTEGER NOT NULL DEFAULT 0")
+    # Reference details: payee details and which card, never a full card number.
+    account_cols = _column_names(conn, "accounts")
+    for col in ("holder", "sort_code", "account_number", "card_last4", "card_expiry"):
+        if col not in account_cols:
+            conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+    # A typed-in balance on a linked account, kept while the bank's figure
+    # stays the same (bank_balance is the bank's last figure).
+    account_cols = _column_names(conn, "accounts")
+    for col, ddl in (("bank_balance", "REAL"), ("override_at", "TEXT")):
+        if col not in account_cols:
+            conn.execute(f"ALTER TABLE accounts ADD COLUMN {col} {ddl}")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS event_overrides (key TEXT PRIMARY KEY, "
+        "created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    )
     if "bank" not in _column_names(conn, "connections"):
         conn.execute("ALTER TABLE connections ADD COLUMN bank TEXT")
     _drop_provider_check(conn)

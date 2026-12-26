@@ -64,3 +64,9 @@ export function sectionHead(number, title, extra = "") {
       ${extra}
     </div>`;
 }
+
+// "Sam Bills card", but "Household Bills" rather than "Household Household Bills".
+export function accountLabel(owner, name) {
+  if (!owner) return name;
+  return name.toLowerCase().startsWith(owner.toLowerCase()) ? name : `${owner} ${name}`;
+}
