@@ -548,7 +548,9 @@ def plan_context(profiles, settings, income, items, transfers, start, end, log=N
     # Worked out from the first top-up that pays for a buy, so ones already sent count.
     splits = live_splits(items, start)
     since = min([start] + [date.fromisoformat(i["split"]["from"]) for i in splits])
-    amounts = allowance_amounts(transfers, budgets, settings, since, end, household, items,
+    # And up to the last one, however short the window: its share depends on how many there are.
+    until = max([end] + [date.fromisoformat(i["split"]["to"]) + timedelta(days=1) for i in splits])
+    amounts = allowance_amounts(transfers, budgets, settings, since, until, household, items,
                                 house["id"] if house else None)
     apply_splits(amounts, transfers, splits, log)
     # Lines a top-up or standing order pays for show as that move instead.

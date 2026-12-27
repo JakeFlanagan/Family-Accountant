@@ -148,3 +148,23 @@ def test_bad_buys_are_refused(client, home):
         assert client.post("/api/wants", json=_body(home, **kw)).status_code == 400, kw
     assert client.put("/api/wants/999", json=_body(home)).status_code == 404
     assert client.delete("/api/wants/999").status_code == 404
+
+
+def test_every_page_shows_the_same_top_up(client, home):
+    """However far ahead a page looks, a top-up's size is the same."""
+    import os
+    import sqlite3
+
+    from backend.state import build_state
+    client.post("/api/wants", json=_body(home, months=3))
+    conn = sqlite3.connect(os.environ["DB_PATH"])
+    conn.row_factory = sqlite3.Row
+    view = client.get("/api/wants").get_json()
+    for days in (3, 14, 62):
+        st = build_state(conn, _Day.now, days=days)
+        seen = {-e["amount"] for e in st["overview"]["events"] if e.get("leg") == "transfer_out" and str(e["date"])[:10] == "2030-01-06"}
+        nexts = {t["next_amount"] for t in st["transfers"]}
+        want = {t["left"] for t in view["topups"] if t["date"] == "2030-01-06"}
+        assert nexts == want
+        assert seen == want
+    conn.close()
