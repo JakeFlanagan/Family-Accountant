@@ -17,6 +17,7 @@ from backend.routes.statements import statements_bp
 from backend.routes.household import household_bp
 from backend.routes.transactions import transactions_bp
 from backend.routes.forecast import forecast_bp
+from backend.routes.wants import wants_bp
 
 
 def create_app():
@@ -28,7 +29,7 @@ def create_app():
 
     for bp in (profiles_bp, settings_bp, income_bp, line_items_bp, pots_bp, summary_bp,
                csv_bp, accounts_bp, overview_bp, transfers_bp, connections_bp, statements_bp,
-               household_bp, transactions_bp, forecast_bp):
+               household_bp, transactions_bp, forecast_bp, wants_bp):
         app.register_blueprint(bp)
 
     @app.route("/")

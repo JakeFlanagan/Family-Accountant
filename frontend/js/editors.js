@@ -130,6 +130,10 @@ export function openIncomeModal({ profiles, accounts, profileId, existing = null
 }
 
 export function openLineItemModal({ profiles, accounts, profileId, bucket, labels, existing = null, choosePerson = false }) {
+  if (existing && existing.planned_buy) {
+    import("./wants.js").then((m) => m.openBuyById(existing.id));
+    return;
+  }
   const isSavings = bucket === "savings";
   const accountId = existing ? existing.account_id : guessAccount(accounts, profileId, bucket);
   const status = existing ? existing.status : "normal";

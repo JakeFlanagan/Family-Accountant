@@ -98,6 +98,13 @@ export const createLineItem = (pid, data) => request(`/api/profiles/${pid}/line_
 export const updateLineItem = (pid, id, data) => request(`/api/profiles/${pid}/line_items/${id}`, json("PUT", data));
 export const deleteLineItem = (pid, id) => request(`/api/profiles/${pid}/line_items/${id}`, { method: "DELETE" });
 
+// Planned buys
+export const getWants = () => request("/api/wants");
+export const previewWant = (data) => request("/api/wants/preview", json("POST", data));
+export const createWant = (data) => request("/api/wants", json("POST", data));
+export const updateWant = (id, data) => request(`/api/wants/${id}`, json("PUT", data));
+export const deleteWant = (id) => request(`/api/wants/${id}`, { method: "DELETE" });
+
 // Pots
 export const getPots = (pid) => request(`/api/profiles/${pid}/pots`);
 export const createPot = (pid, data) => request(`/api/profiles/${pid}/pots`, json("POST", data));

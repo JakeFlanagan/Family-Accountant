@@ -175,6 +175,19 @@ def _migrate(conn):
     # Bills that must be paid whatever happens.
     if "essential" not in _column_names(conn, "line_items"):
         conn.execute("ALTER TABLE line_items ADD COLUMN essential INTEGER NOT NULL DEFAULT 0")
+    # A planned buy: a one-off Want people put part of their weekly spending
+    # money towards. Which top-ups pay (from, to), what each person puts in,
+    # what the price is made of, and what earlier top-ups already covered.
+    line_item_cols = _column_names(conn, "line_items")
+    for col, ddl in (
+        ("split_from", "TEXT"),
+        ("split_to", "TEXT"),
+        ("split_parts", "TEXT NOT NULL DEFAULT '{}'"),
+        ("split_items", "TEXT NOT NULL DEFAULT '[]'"),
+        ("split_done", "TEXT NOT NULL DEFAULT '{}'"),
+    ):
+        if col not in line_item_cols:
+            conn.execute(f"ALTER TABLE line_items ADD COLUMN {col} {ddl}")
     # Reference details: payee details and which card, never a full card number.
     account_cols = _column_names(conn, "accounts")
     for col in ("holder", "sort_code", "account_number", "card_last4", "card_expiry"):

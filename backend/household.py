@@ -14,6 +14,8 @@ Amounts are compared per month. Something paid every 4 weeks lands 13 times a
 year, so it counts as 13/12 of a payment each month.
 """
 
+import json
+
 BUCKETS = ("needs", "wants", "savings")
 
 
@@ -93,6 +95,23 @@ def household_budget(profiles, settings, income, items):
         "wants_pool": _r(wants_pool),
         "people": people,
         "reset_profile_id": house["id"] if house else None,
+    }
+
+
+SPLIT_COLS = "split_from, split_to, split_parts, split_items, split_done"
+
+
+def split_from_row(row):
+    """A planned buy's details, or None for an ordinary line. parts is what
+    each person puts in by profile id; done is what top-ups before the last
+    edit already covered, by profile id and date."""
+    if row["bucket"] != "wants" or row["schedule_type"] != "once" or not (row["split_from"] and row["split_to"]):
+        return None
+    return {
+        "from": row["split_from"], "to": row["split_to"],
+        "parts": {int(k): v for k, v in json.loads(row["split_parts"]).items()},
+        "items": json.loads(row["split_items"]),
+        "done": {int(k): v for k, v in json.loads(row["split_done"]).items()},
     }
 
 

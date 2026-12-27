@@ -32,6 +32,9 @@ budget cycle and 50/30/20-style split.
   bills, spending, savings, other). Balances are entered by hand for now.
 - **Recurring schedules** - day of month, Nth or last weekday of month, or every N weeks from
   an anchor date. Savings items are allocations, so they never carry a date.
+- **Wants** - plan something together on a calendar: what it costs, the day you'll buy it, who's
+  putting in how much and which month's Wants it comes out of. Before saving you see what
+  everyone has left each week; the weekly top-ups then drop and go back up by themselves.
 - **Configurable split and bucket names** per person, under Settings.
 - **CSV import/export** per person, same format as v1.
 

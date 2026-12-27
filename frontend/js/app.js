@@ -9,8 +9,9 @@ import { renderBudget } from "./budget.js";
 import { renderSettings } from "./settings.js";
 import { renderTransactions } from "./transactions.js";
 import { renderForecast } from "./forecast.js";
+import { renderWants } from "./wants.js";
 
-const VIEWS = ["overview", "schedule", "accounts", "transactions", "budget", "forecast", "settings"];
+const VIEWS = ["overview", "schedule", "accounts", "transactions", "budget", "wants", "forecast", "settings"];
 
 const authView = document.getElementById("auth-view");
 const appView = document.getElementById("app-view");
@@ -45,6 +46,7 @@ async function render() {
     else if (view === "accounts") await renderAccounts(el);
     else if (view === "budget") await renderBudget(el);
     else if (view === "transactions") await renderTransactions(el);
+    else if (view === "wants") await renderWants(el);
     else if (view === "forecast") await renderForecast(el);
     else if (view === "settings") await renderSettings(el, { onSignOut: showAuth });
   } catch (err) {

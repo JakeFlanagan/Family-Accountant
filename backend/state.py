@@ -51,8 +51,9 @@ def load_inputs(conn, today):
     income = [with_schedule(r) for r in conn.execute(
         f"SELECT id, profile_id, name, amount, account_id, {SCHED_COLS} FROM income_sources"
     ).fetchall()]
-    items = [with_schedule(r) for r in conn.execute(
-        f"SELECT id, profile_id, bucket, name, amount, account_id, essential, status, show_on_board, {SCHED_COLS} FROM line_items"
+    items = [{**with_schedule(r), "split": hh.split_from_row(r)} for r in conn.execute(
+        "SELECT id, profile_id, bucket, name, amount, account_id, essential, status, show_on_board, "
+        f"{hh.SPLIT_COLS}, {SCHED_COLS} FROM line_items"
     ).fetchall()]
     accounts = fetch_accounts(conn)
     transfers = [serialize_transfer(r, today) for r in fetch_transfers(conn)]

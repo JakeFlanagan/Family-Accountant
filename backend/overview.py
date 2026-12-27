@@ -212,6 +212,48 @@ def allowance_amounts(transfers, budgets, settings, start, end, household=None, 
     return out
 
 
+# A planned buy older than this has long been paid for.
+_SPLIT_DAYS = 400
+
+
+def live_splits(items, start):
+    since = (start - timedelta(days=_SPLIT_DAYS)).isoformat()
+    return [i for i in items if i.get("split") and i["split"]["from"] >= since]
+
+
+def apply_splits(amounts, transfers, splits, log=None):
+    """Take planned buys out of the weekly spending money, in place.
+
+    Each person's part comes off their top-ups evenly between the buy's first
+    and last top-up. A top-up never goes below zero: what it can't cover moves
+    on to the ones after it. Amounts earlier top-ups already covered stay as
+    they were. log, if given, gets (item id, profile id, transfer id, date,
+    amount) for each one.
+    """
+    person = {t["id"]: t["to_profile_id"] for t in transfers if t.get("amount_mode") == "wants_weekly"}
+    for item in sorted(splits, key=lambda i: (i["split"]["from"], i["id"])):
+        split = item["split"]
+        for pid, part in split["parts"].items():
+            done = split["done"].get(pid, {})
+            left = _money(part - sum(done.values()))
+            keys = sorted((k for k in amounts if person.get(k[0]) == pid and k[1].isoformat() >= split["from"]),
+                          key=lambda k: (k[1], k[0]))
+            still = sum(1 for k in keys if k[1].isoformat() <= split["to"] and k[1].isoformat() not in done)
+            for key in keys:
+                day = key[1].isoformat()
+                if day in done:
+                    take = min(done[day], amounts[key])
+                else:
+                    take = max(0.0, min(_money(left / max(1, still)), amounts[key]))
+                    left = _money(left - take)
+                    still -= 1
+                if take:
+                    amounts[key] = _money(amounts[key] - take)
+                    if log is not None:
+                        log.append((item["id"], pid, key[0], key[1], take))
+    return amounts
+
+
 def apply_running_balances(events, accounts):
     """Annotate each event with its account's balance afterwards.
 
@@ -486,7 +528,7 @@ def cross_person_transfers(transfers, profile_id):
     return tin, tout
 
 
-def plan_context(profiles, settings, income, items, transfers, start, end):
+def plan_context(profiles, settings, income, items, transfers, start, end, log=None):
     """Budgets, the household budget, worked-out transfer amounts between
     start and end, and the bill lines that top-ups pay for."""
     # Budgets compare monthly amounts: a 4-weekly payment counts 13/12 a month.
@@ -503,8 +545,12 @@ def plan_context(profiles, settings, income, items, transfers, start, end):
         )
     house = hh.household_profile(profiles)
     household = hh.household_budget(profiles, settings, income, items) if house else None
-    amounts = allowance_amounts(transfers, budgets, settings, start, end, household, items,
+    # Worked out from the first top-up that pays for a buy, so ones already sent count.
+    splits = live_splits(items, start)
+    since = min([start] + [date.fromisoformat(i["split"]["from"]) for i in splits])
+    amounts = allowance_amounts(transfers, budgets, settings, since, end, household, items,
                                 house["id"] if house else None)
+    apply_splits(amounts, transfers, splits, log)
     # Lines a top-up or standing order pays for show as that move instead.
     funded = set(hh.paid_by(items, transfers))
     return budgets, household, amounts, funded

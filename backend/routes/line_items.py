@@ -13,7 +13,8 @@ line_items_bp = Blueprint("line_items", __name__)
 
 _COLUMNS = (
     "id, bucket, name, amount, status, schedule_type, schedule_day, "
-    "weekday, week_ordinal, interval_weeks, anchor_date, show_on_board, account_id, essential, profile_id"
+    "weekday, week_ordinal, interval_weeks, anchor_date, show_on_board, account_id, essential, profile_id, "
+    + hh.SPLIT_COLS
 )
 _DEFAULT_SCHEDULE = {"type": "none"}
 
@@ -38,6 +39,7 @@ def serialize_item(item, today=None):
         "profile_id": item["profile_id"],
         "paid_by": item.get("paid_by", []),
         "from_transfer": bool(item.get("from_transfer")),
+        "planned_buy": bool(item.get("split")),
     }
 
 
@@ -45,7 +47,7 @@ def _load(conn, where, params):
     """Bill lines as every page sees them: a line paid by a standing order
     carries the order's figure."""
     rows = conn.execute(f"SELECT {_COLUMNS} FROM line_items WHERE {where}", params).fetchall()
-    items = [{**dict(r), "schedule": sched_mod.schedule_from_row(r)} for r in rows]
+    items = [{**dict(r), "schedule": sched_mod.schedule_from_row(r), "split": hh.split_from_row(r)} for r in rows]
     transfers = [serialize_transfer(t) for t in fetch_transfers(conn)]
     return [serialize_item(i) for i in hh.cover_lines(items, transfers)]
 
@@ -129,6 +131,10 @@ def update_line_item(profile_id, item_id):
     if error:
         conn.close()
         return jsonify({"error": error}), 400
+    # Its price is made up of what each person puts in, so it's edited as a whole.
+    if conn.execute("SELECT 1 FROM line_items WHERE id = ? AND split_from IS NOT NULL", (item_id,)).fetchone():
+        conn.close()
+        return jsonify({"error": "this is a planned buy: change it on the Wants page"}), 409
     conn.execute(
         "UPDATE line_items SET bucket = ?, name = ?, amount = ?, status = ?, schedule_type = ?, "
         "schedule_day = ?, weekday = ?, week_ordinal = ?, interval_weeks = ?, anchor_date = ?, "
