@@ -140,17 +140,27 @@ def _values(line):
             json.dumps(split["parts"]), json.dumps(split["items"]), json.dumps(split["done"]))
 
 
+def _mark_bought(conn, line, bought):
+    """Bought already means its payment is in the balance, like marking any
+    other payment as gone out. Clears an old mark if the day has changed."""
+    conn.execute("DELETE FROM event_overrides WHERE key LIKE ?", (f"line_item:{line['id']}:%",))
+    if bought:
+        conn.execute("INSERT INTO event_overrides (key) VALUES (?)", (wants.event_key(line),))
+
+
 @wants_bp.route("/api/wants", methods=["POST"])
 def create():
     conn = get_connection()
-    _, line, error = _build(conn, request.get_json(silent=True))
+    data = request.get_json(silent=True)
+    _, line, error = _build(conn, data)
     if error:
         return jsonify({"error": error}), 400
-    conn.execute(
+    cursor = conn.execute(
         "INSERT INTO line_items (name, amount, account_id, anchor_date, split_from, split_to, split_parts, split_items, "
         "split_done, profile_id, bucket, schedule_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'wants', 'once')",
         (*_values(line), line["profile_id"]),
     )
+    _mark_bought(conn, {**line, "id": cursor.lastrowid}, data.get("bought") is True)
     conn.commit()
     return jsonify(_view(conn)), 201
 
@@ -161,7 +171,8 @@ def update(item_id):
     existing = _existing(conn, item_id)
     if not existing:
         return jsonify({"error": "planned buy not found"}), 404
-    _, line, error = _build(conn, request.get_json(silent=True), existing)
+    data = request.get_json(silent=True)
+    _, line, error = _build(conn, data, existing)
     if error:
         return jsonify({"error": error}), 400
     conn.execute(
@@ -169,6 +180,8 @@ def update(item_id):
         "split_parts = ?, split_items = ?, split_done = ? WHERE id = ?",
         (*_values(line), item_id),
     )
+    if isinstance(data.get("bought"), bool):
+        _mark_bought(conn, line, data["bought"])
     conn.commit()
     return jsonify(_view(conn))
 
@@ -177,6 +190,8 @@ def update(item_id):
 def delete(item_id):
     conn = get_connection()
     gone = conn.execute("DELETE FROM line_items WHERE id = ? AND split_from IS NOT NULL", (item_id,)).rowcount
+    if gone:
+        conn.execute("DELETE FROM event_overrides WHERE key LIKE ?", (f"line_item:{item_id}:%",))
     conn.commit()
     if not gone:
         return jsonify({"error": "planned buy not found"}), 404

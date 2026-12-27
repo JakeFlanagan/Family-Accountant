@@ -156,6 +156,10 @@ def now_view(inp, overview, done, today):
                                                  p["transfers"], today, payday)
             events = build_events(p["profiles"], p["income"], p["items"], today, payday, p["transfers"],
                                   amounts, funded)
+            # Pay due on payday that a weekend or bank holiday brings in early is
+            # the next month's money, so it isn't part of what's left of this one.
+            early = [e for e in events if e["kind"] == "income" and e.get("due_date", "") >= payday.isoformat()]
+            events = [e for e in events if e not in early]
             for e in events:
                 e["done"] = reconcile.event_key(e) in done
             tracked = [a for a in accounts if not a.get("private")]
@@ -170,6 +174,8 @@ def now_view(inp, overview, done, today):
                 "lowest_date": low_ev["date"].isoformat() if low_ev else today.isoformat(),
                 "out": round(-sum(e["amount"] for e in mine if e["amount"] < 0 and not e.get("done")), 2),
                 "in": round(sum(e["amount"] for e in mine if e["amount"] > 0 and not e.get("done")), 2),
+                "early": [{"name": e["name"], "amount": e["amount"], "date": e["date"].isoformat()}
+                          for e in early if e.get("account_id") == hub["id"]],
             }
 
     # Money onto each card in the next 7 days (food, fuel, spending).

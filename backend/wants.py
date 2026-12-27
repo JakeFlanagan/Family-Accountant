@@ -9,7 +9,8 @@ from datetime import date, timedelta
 
 from backend import household as hh
 from backend import schedule as sched_mod
-from backend.overview import _cycle, plan_context
+from backend import reconcile
+from backend.overview import _cycle, build_events, plan_context
 
 MONTHS_AHEAD = 12
 
@@ -80,7 +81,14 @@ def window(topups, months, key, count, since):
     return (min(days), max(days)) if days else None
 
 
-def describe(item, topups, today):
+def event_key(item):
+    """The key its payment has on the timeline, on the working day it goes out."""
+    day = date.fromisoformat(item["schedule"]["anchor_date"])
+    events = build_events([], [], [item], day, day + timedelta(days=15))
+    return reconcile.event_key(events[0])
+
+
+def describe(item, topups, today, marked=()):
     """A buy as the Wants page shows it."""
     split = item["split"]
     mine = [t for t in topups if item["id"] in t["buys"]]
@@ -97,6 +105,8 @@ def describe(item, topups, today):
         "date": item["schedule"]["anchor_date"], "items": split["items"], "from": split["from"], "to": split["to"],
         "month": paying[0] if paying else None, "months": max(1, len(paying)), "people": people,
         "last": last,
+        # Paid already, so the forecast doesn't take it off the balance again.
+        "bought": event_key(item) in marked,
         # Too big for the months chosen: it runs on, or never gets covered.
         "runs_over": last > split["to"], "short": max(0.0, round(item["amount"] - covered, 2)),
         "finished": last < today.isoformat() and (item["schedule"]["anchor_date"] or "") < today.isoformat(),
@@ -105,7 +115,7 @@ def describe(item, topups, today):
 
 def view(inp, today):
     topups, months = project(inp, today)
-    buys = [describe(i, topups, today) for i in inp["items"] if i.get("split")]
+    buys = [describe(i, topups, today, inp["marked"]) for i in inp["items"] if i.get("split")]
     buys.sort(key=lambda b: (b["date"] or "", b["id"]))
     return {
         "today": today.isoformat(),

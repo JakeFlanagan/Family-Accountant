@@ -168,3 +168,63 @@ def test_every_page_shows_the_same_top_up(client, home):
         assert nexts == want
         assert seen == want
     conn.close()
+
+
+def _db():
+    import os
+    import sqlite3
+    conn = sqlite3.connect(os.environ["DB_PATH"])
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def test_bought_already_is_not_taken_off_twice(client, home):
+    from backend.state import build_state
+    conn = _db()
+
+    def closing():
+        st = build_state(conn, _Day.now)
+        return next(w["closing"] for w in st["forecast"]["weeks"] if w["start"] == "2030-01-21")
+
+    buy = client.post("/api/wants", json=_body(home)).get_json()["buys"][0]
+    assert not buy["bought"]
+    planned = closing()
+    view = client.put(f"/api/wants/{buy['id']}", json=_body(home, bought=True)).get_json()
+    assert view["buys"][0]["bought"] and closing() == planned + 80
+    # Still being paid back each week, and changing the day doesn't lose the mark.
+    assert view["buys"][0]["people"][0]["to_go"] == 40
+    client.put(f"/api/wants/{buy['id']}", json=_body(home, bought=True, date="2030-01-22"))
+    assert closing() == planned + 80
+    assert not client.put(f"/api/wants/{buy['id']}", json=_body(home, bought=False)).get_json()["buys"][0]["bought"]
+    assert closing() == planned
+    client.put(f"/api/wants/{buy['id']}", json=_body(home, bought=True))
+    client.delete(f"/api/wants/{buy['id']}")
+    assert conn.execute("SELECT COUNT(*) FROM event_overrides").fetchone()[0] == 0
+    conn.close()
+
+
+def test_typed_balance_moves_every_figure_and_early_pay_waits(client, home):
+    """A new balance moves everything worked out from it by the same amount.
+    Pay due on payday (Sunday 3 Feb) lands Friday but isn't this month's."""
+    from backend.state import build_state
+    house, bills = home["house"], home["bills"]
+    client.post(f"/api/profiles/{house}/line_items", json={"bucket": "needs", "name": "Water", "amount": 30, "account_id": bills,
+                                                         "schedule": {"type": "monthday", "day": 28}})
+    conn = _db()
+    today = date(2030, 1, 28)
+
+    def figures():
+        st = build_state(conn, today)
+        left = st["now"]["before_payday"]
+        weeks = st["forecast"]["weeks"]
+        flow = [e["balance_after"] for e in st["overview"]["events"] if e["account_id"] == bills]
+        return left, [st["now"]["hub"]["balance"], left["balance"], left["lowest"], weeks[0]["closing"], weeks[5]["low"],
+                      st["forecast"]["forecast"][6]["balances"][str(bills)], *flow]
+
+    left, before = figures()
+    assert left["balance"] == 1970 and left["in"] == 0 and left["out"] == 30
+    assert [e["amount"] for e in left["early"]] == [2000] and left["early"][0]["date"] == "2030-02-01"
+    assert client.put(f"/api/accounts/{bills}/balance", json={"balance": 1500}).status_code == 200
+    _, after = figures()
+    assert [round(b - a, 2) for a, b in zip(after, before)] == [500] * len(before)
+    conn.close()

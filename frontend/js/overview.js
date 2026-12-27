@@ -62,7 +62,7 @@ function renderNowCards(el, st, accounts) {
       <div class="card ${b.lowest < 0 ? "status-action" : "status-ok"}">
         <div class="card-top"><span>Left before ${shortDate(now.payday)}</span><span class="muted">payday</span></div>
         <div class="card-figure ${b.balance < 0 ? "red" : ""}">£${money(b.balance)}</div>
-        <div class="card-note">£${money(b.out)} still to go out, £${money(b.in)} still to come in. Lowest £${money(b.lowest)} on ${shortDate(b.lowest_date)}.</div>
+        <div class="card-note">£${money(now.hub.balance)} now, less £${money(b.out)} still to go out${b.in ? `, plus £${money(b.in)} still to come in` : ""}. Lowest £${money(b.lowest)} on ${shortDate(b.lowest_date)}.${b.early.map((e) => ` Next month's ${escapeHtml(e.name)} (£${money(e.amount)}) arrives early on ${shortDate(e.date)} and isn't counted.`).join("")}</div>
       </div>`);
   }
   if (now.cards.length) {

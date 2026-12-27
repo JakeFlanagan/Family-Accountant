@@ -75,7 +75,7 @@ function buysTable(buys, names, months) {
     <tbody>${buys.map((b) => `<tr class="clickable" data-buy="${b.id}">
       <td>${escapeHtml(b.name)}${b.items.length > 1 ? `<br><span class="muted tiny">${b.items.map((i) => `${escapeHtml(i.name)} ${money(i.amount)}`).join(", ")}</span>` : ""}
         ${b.runs_over || b.short ? '<br><span class="red tiny">More than those weeks can cover</span>' : ""}</td>
-      <td class="mono">${b.date ? shortDate(b.date) : ""}</td>
+      <td class="mono">${b.date ? shortDate(b.date) : ""}${b.bought ? '<br><span class="pill ok">Bought</span>' : ""}</td>
       <td>${b.month && month.has(b.month) ? `${monthName(b.month)}${b.months > 1 ? ` and ${b.months - 1} more` : ""}` : shortDate(b.from)}</td>
       <td>${b.people.map((p) => `${escapeHtml(names.get(p.id) || "?")} <span class="mono">${money(p.part)}</span>`).join("<br>")}</td>
       <td class="num">${money(b.amount)}</td><td class="num">${money(sum(b.people, (p) => p.paid))}</td>
@@ -167,6 +167,7 @@ function openBuyModal({ view, profiles, accounts, existing = null, day = null })
         <label class="field">Paid from<select id="by-account"><option value="">No account</option>
           ${usable.map((a) => `<option value="${a.id}" ${a.id === accountId ? "selected" : ""}>${escapeHtml(accountLabel(a.owner, a.name))}</option>`).join("")}</select></label>
       </div>
+      <label class="check"><input type="checkbox" id="by-bought" ${existing && existing.bought ? "checked" : ""}> Already bought: the balance has this taken off</label>
       <div class="form-row">
         <label class="field">Out of which month<select id="by-month">
           ${months.map((m) => `<option value="${m.key}" ${m.key === startMonth ? "selected" : ""}>${monthLabel(m)}</option>`).join("")}</select></label>
@@ -229,7 +230,7 @@ function openBuyModal({ view, profiles, accounts, existing = null, day = null })
       });
       return {
         id: existing ? existing.id : null, name: $("#by-name").value.trim(), items, date: $("#by-date").value,
-        month: $("#by-month").value, months: parseInt($("#by-months").value, 10), parts,
+        bought: $("#by-bought").checked, month: $("#by-month").value, months: parseInt($("#by-months").value, 10), parts,
         account_id: $("#by-account").value ? parseInt($("#by-account").value, 10) : null,
       };
     };
