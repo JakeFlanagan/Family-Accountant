@@ -24,7 +24,9 @@ export async function renderHouseholdBudget(container, { profiles, accounts, pid
     return t && t.next_amount != null ? `${money(t.next_amount)} <span class="muted tiny">${shortDate(t.next_date)}</span>` : "";
   };
 
+  // Planned buys have their own page, so they aren't listed again here.
   const shown = hb.lines
+    .filter((l) => !l.planned_buy)
     .filter((l) => (filter === "all" ? true : filter === "essential" ? l.essential : l.profile_id === filter))
     .sort((a, b) => BUCKETS.indexOf(a.bucket) - BUCKETS.indexOf(b.bucket) || b.monthly - a.monthly);
   const sum = (rows) => rows.reduce((s, l) => s + l.monthly, 0);
