@@ -37,6 +37,16 @@ budget cycle and 50/30/20-style split.
 
 ## Running it
 
+You need [Docker](https://docs.docker.com/get-started/get-docker/) on a computer that stays on. A
+normal PC, a small server or a 64-bit Raspberry Pi is fine.
+
+```bash
+git clone https://github.com/JakeFlanagan/Family-Accountant.git
+cd Family-Accountant
+```
+
+Change `SETUP_KEY` in `docker-compose.yml` to something of your own, then start it:
+
 ```bash
 docker compose up -d
 ```
@@ -58,6 +68,17 @@ other browser.
 
 Data lives in `./data/budget.db` on the host, bind-mounted into the container. `docker compose
 down` does not touch that directory; deleting `./data` would, if you ever want a clean slate.
+
+To update, copy `./data` somewhere safe first, then:
+
+```bash
+git pull
+docker compose pull
+docker compose up -d
+```
+
+If `git pull` complains about `docker-compose.yml`, run `git stash`, `git pull`, then `git stash pop`
+to keep your settings.
 
 ## Bank data
 
@@ -138,6 +159,8 @@ Tests:
 ```bash
 pytest
 ```
+
+To build the image yourself, run `docker build -t ghcr.io/jakeflanagan/family-accountant .`
 
 ## Layout
 

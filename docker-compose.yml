@@ -16,23 +16,24 @@ x-env: &env
 
 services:
   budget-planner:
-    build: .
-    image: family-accountant
+    image: ghcr.io/jakeflanagan/family-accountant:latest
     container_name: family-accounts
     ports:
       - "5000:5000"
+    # The z lets the app into the folder on Fedora and other SELinux systems.
     volumes:
-      - ./data:/data
+      - ./data:/data:z
     environment: *env
     restart: unless-stopped
 
   # Pulls balances and transactions from connected banks every six hours.
   bank-sync:
-    image: family-accountant
+    image: ghcr.io/jakeflanagan/family-accountant:latest
     container_name: family-accounts-sync
+    depends_on: [budget-planner]
     command: ["python", "-m", "backend.sync", "--loop"]
     volumes:
-      - ./data:/data
+      - ./data:/data:z
     environment:
       <<: *env
       SYNC_INTERVAL_HOURS: "6"
